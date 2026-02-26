@@ -1,0 +1,52 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+
+def _env_int(key: str, default: int) -> int:
+    value = os.getenv(key)
+    if value is None:
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        return default
+
+
+@dataclass(frozen=True)
+class Settings:
+    app_tz: str = os.getenv("APP_TZ", "Asia/Shanghai")
+    db_path: Path = Path(os.getenv("DB_PATH", "./data/app.db"))
+    attachment_dir: Path = Path(os.getenv("ATTACHMENT_DIR", "./data/inbox_attachments"))
+    extract_dir: Path = Path(os.getenv("EXTRACT_DIR", "./data/extracted"))
+    report_dir: Path = Path(os.getenv("REPORT_DIR", "./data/reports"))
+    log_dir: Path = Path(os.getenv("LOG_DIR", "./data/logs"))
+
+    imap_host: str = os.getenv("IMAP_HOST", "")
+    imap_port: int = _env_int("IMAP_PORT", 993)
+    imap_user: str = os.getenv("IMAP_USER", "")
+    imap_pass: str = os.getenv("IMAP_PASS", "")
+    imap_folder: str = os.getenv("IMAP_FOLDER", "INBOX")
+
+    smtp_host: str = os.getenv("SMTP_HOST", "")
+    smtp_port: int = _env_int("SMTP_PORT", 465)
+    smtp_user: str = os.getenv("SMTP_USER", "")
+    smtp_pass: str = os.getenv("SMTP_PASS", "")
+    report_to: str = os.getenv("REPORT_TO", "")
+
+    llm_provider: str = os.getenv("LLM_PROVIDER", "openai")
+    llm_api_key: str = os.getenv("LLM_API_KEY", "")
+    llm_model: str = os.getenv("LLM_MODEL", "gpt-4.1-mini")
+
+    crypto_master_key: str = os.getenv("CRYPTO_MASTER_KEY", "")
+    password_retention_days: int = _env_int("PASSWORD_RETENTION_DAYS", 30)
+    attachment_retention_days: int = _env_int("ATTACHMENT_RETENTION_DAYS", 90)
+
+
+settings = Settings()

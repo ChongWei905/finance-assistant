@@ -1,0 +1,20 @@
+# Local environment
+.conda/
+.env
+
+# Python cache/build
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+
+# Runtime artifacts
+data/app.db
+data/logs/
+data/reports/
+data/extracted/
+data/inbox_attachments/
+
+# OS files
+.DS_Store

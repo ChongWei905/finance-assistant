@@ -1,0 +1,1 @@
+"""Bill assistant application package."""

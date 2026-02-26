@@ -1,0 +1,23 @@
+# 规则分类优先于 LLM。可按商户名与关键词逐步扩展。
+merchant_exact:
+  "美团外卖":
+    category: food_delivery
+    confidence: 1.0
+  "支付宝充值":
+    category: transfer
+    confidence: 1.0
+
+merchant_keywords:
+  - keyword: 外卖
+    category: food_delivery
+    confidence: 0.8
+  - keyword: 地铁
+    category: transport
+    confidence: 0.8
+  - keyword: 超市
+    category: groceries
+    confidence: 0.8
+
+fallback:
+  category: uncategorized
+  confidence: 0.0

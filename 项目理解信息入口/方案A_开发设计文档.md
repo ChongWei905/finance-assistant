@@ -293,6 +293,27 @@ PASSWORD_RETENTION_DAYS=30
 ATTACHMENT_RETENTION_DAYS=90
 ```
 
+## 11.1 开发环境（Conda）
+
+当前项目已创建本地 conda 环境（仅当前仓库使用）：
+
+1. 环境路径：`/Users/weichong/Documents/working_area/personal_assistant/.conda/envs/personal_assistant`
+2. Python 版本：`3.11`
+3. 激活命令：
+
+```bash
+conda activate /Users/weichong/Documents/working_area/personal_assistant/.conda/envs/personal_assistant
+```
+
+4. 运行命令示例：
+
+```bash
+python -m app.main init-db
+python -m app.main run-scheduler
+```
+
+5. 版本控制约束：`.conda/` 已写入项目 `.gitignore`，避免本地环境文件进入 Git。
+
 ## 12. 异常与可观测性
 
 1. 任务日志按 `job_id` 贯穿。
@@ -339,4 +360,3 @@ ATTACHMENT_RETENTION_DAYS=90
 
 1. 新增 Android RPA 专机任务：自动导出触发、通知监听、准实时提醒。
 2. 与方案 A 的接口约定：RPA 输出文件仍复用本方案附件入口与解析链路。
-

@@ -132,7 +132,6 @@ CREATE INDEX IF NOT EXISTS idx_password_sha256 ON password_entries(file_sha256);
 CREATE INDEX IF NOT EXISTS idx_txn_platform_time ON transactions(platform, occurred_at);
 CREATE INDEX IF NOT EXISTS idx_link_primary ON transaction_links(primary_transaction_id);
 CREATE INDEX IF NOT EXISTS idx_canonical_primary ON canonical_transactions(primary_transaction_id);
-CREATE INDEX IF NOT EXISTS idx_canonical_occurred_date ON canonical_transactions(occurred_date);
 CREATE INDEX IF NOT EXISTS idx_ingest_status ON attachment_ingest_state(ingest_status, updated_at);
 """
 

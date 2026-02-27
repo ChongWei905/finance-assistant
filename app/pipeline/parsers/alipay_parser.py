@@ -35,7 +35,10 @@ def _iter_rows(file_path: Path) -> list[dict[str, str]]:
     lines = text.splitlines()
     header_idx = 0
     for i, line in enumerate(lines):
-        if "交易号" in line and ("金额" in line or "交易对方" in line):
+        has_amount = "金额" in line
+        has_time = any(k in line for k in ["交易创建时间", "付款时间", "交易时间", "创建时间"])
+        has_id = any(k in line for k in ["交易号", "交易订单号", "支付宝交易号", "订单号"])
+        if has_amount and (has_time or has_id):
             header_idx = i
             break
     candidate = "\n".join(lines[header_idx:])

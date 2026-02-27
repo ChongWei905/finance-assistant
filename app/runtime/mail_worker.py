@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from app.collector.email_collector import CollectStats, EmailCollector
 from app.db.connection import get_connection
-from app.db.repositories import insert_job_run
+from app.db.repositories import insert_job_run, mark_parsed_attachments_ingested
 from app.db.schema import create_tables
 from app.pipeline.decryptor import decrypt_pending_attachments
 from app.pipeline.merger import rebuild_canonical
@@ -62,10 +62,12 @@ def run_processing_pipeline_once(
         )
         parse_stats = parse_decrypted_attachments(conn=conn, extract_root=settings.extract_dir, limit=parse_limit)
         merge_stats = rebuild_canonical(conn=conn, window_minutes=merge_window_minutes)
+        ingested_attachments = mark_parsed_attachments_ingested(conn)
         summary: dict[str, dict[str, int]] = {
             "decrypt": decrypt_stats.as_dict(),
             "parse": parse_stats.as_dict(),
             "merge": merge_stats.as_dict(),
+            "ingest": {"attachments_marked": ingested_attachments},
         }
         insert_job_run(conn, job_name=job_name, status="success", summary=json.dumps(summary, ensure_ascii=False))
         touch_mail_worker_heartbeat(conn)

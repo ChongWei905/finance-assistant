@@ -79,16 +79,36 @@ CREATE TABLE IF NOT EXISTS transaction_links (
 
 CREATE TABLE IF NOT EXISTS canonical_transactions (
   id TEXT PRIMARY KEY,
+  canonical_key TEXT UNIQUE,
   primary_transaction_id TEXT NOT NULL,
+  primary_platform TEXT,
   amount NUMERIC,
   occurred_at DATETIME,
+  occurred_date TEXT,
   merchant TEXT,
   item_desc TEXT,
   category TEXT,
   source_summary TEXT,
+  source_count INTEGER DEFAULT 1,
   merge_confidence NUMERIC,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY(primary_transaction_id) REFERENCES transactions(id)
+);
+
+CREATE TABLE IF NOT EXISTS attachment_ingest_state (
+  attachment_id TEXT PRIMARY KEY,
+  platform TEXT,
+  file_sha256 TEXT,
+  decrypt_status TEXT,
+  ingest_status TEXT CHECK(ingest_status IN ('pending', 'success', 'failed')) DEFAULT 'pending',
+  rows_created INTEGER DEFAULT 0,
+  rows_updated INTEGER DEFAULT 0,
+  error_code TEXT,
+  error_message TEXT,
+  ingested_at DATETIME,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(attachment_id) REFERENCES attachments(id)
 );
 
 CREATE TABLE IF NOT EXISTS sync_state (
@@ -112,6 +132,8 @@ CREATE INDEX IF NOT EXISTS idx_password_sha256 ON password_entries(file_sha256);
 CREATE INDEX IF NOT EXISTS idx_txn_platform_time ON transactions(platform, occurred_at);
 CREATE INDEX IF NOT EXISTS idx_link_primary ON transaction_links(primary_transaction_id);
 CREATE INDEX IF NOT EXISTS idx_canonical_primary ON canonical_transactions(primary_transaction_id);
+CREATE INDEX IF NOT EXISTS idx_canonical_occurred_date ON canonical_transactions(occurred_date);
+CREATE INDEX IF NOT EXISTS idx_ingest_status ON attachment_ingest_state(ingest_status, updated_at);
 """
 
 
@@ -123,10 +145,18 @@ def create_tables(conn: sqlite3.Connection) -> None:
     _ensure_column(conn, "attachments", "waiting_password", "INTEGER DEFAULT 0")
     _ensure_column(conn, "attachments", "parse_status", "TEXT DEFAULT 'pending'")
     _ensure_column(conn, "attachments", "parsed_at", "DATETIME")
+    _ensure_column(conn, "canonical_transactions", "canonical_key", "TEXT")
+    _ensure_column(conn, "canonical_transactions", "primary_platform", "TEXT")
+    _ensure_column(conn, "canonical_transactions", "occurred_date", "TEXT")
+    _ensure_column(conn, "canonical_transactions", "source_count", "INTEGER DEFAULT 1")
+    _ensure_column(conn, "canonical_transactions", "updated_at", "DATETIME DEFAULT CURRENT_TIMESTAMP")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_attachments_decrypt_pending ON attachments(decrypt_status, waiting_password, encrypted)"
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_attachments_parse_status ON attachments(parse_status)")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_canonical_key_unique ON canonical_transactions(canonical_key)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_canonical_occurred_date ON canonical_transactions(occurred_date)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_ingest_status ON attachment_ingest_state(ingest_status, updated_at)")
     conn.commit()
 
 

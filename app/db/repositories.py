@@ -70,13 +70,17 @@ class TransactionLinkRow:
 
 @dataclass
 class CanonicalTransactionRow:
+    canonical_key: str
     primary_transaction_id: str
+    primary_platform: str | None
     amount: float | None
     occurred_at: str | None
+    occurred_date: str | None
     merchant: str | None
     item_desc: str | None
     category: str | None
     source_summary: dict
+    source_count: int
     merge_confidence: float
 
 
@@ -137,6 +141,19 @@ def insert_attachment(conn: sqlite3.Connection, row: AttachmentRow) -> None:
             row.batch_id,
             row.occurred_week,
         ),
+    )
+    conn.execute(
+        """
+        INSERT INTO attachment_ingest_state (
+          attachment_id, platform, file_sha256, decrypt_status, ingest_status, rows_created, rows_updated, updated_at
+        ) VALUES (?, ?, ?, ?, 'pending', 0, 0, CURRENT_TIMESTAMP)
+        ON CONFLICT(attachment_id) DO UPDATE SET
+          platform = excluded.platform,
+          file_sha256 = excluded.file_sha256,
+          decrypt_status = excluded.decrypt_status,
+          updated_at = CURRENT_TIMESTAMP
+        """,
+        (row.id, row.platform, row.file_sha256, row.decrypt_status),
     )
 
 
@@ -231,6 +248,30 @@ def fetch_transactions(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     ).fetchall()
 
 
+def fetch_canonical_transactions(
+    conn: sqlite3.Connection,
+    start_at: str | None = None,
+    end_at: str | None = None,
+) -> list[sqlite3.Row]:
+    sql = """
+        SELECT id, canonical_key, primary_transaction_id, primary_platform, amount, occurred_at, occurred_date,
+               merchant, item_desc, category, source_summary, source_count, merge_confidence, created_at, updated_at
+        FROM canonical_transactions
+    """
+    filters: list[str] = []
+    params: list[str] = []
+    if start_at:
+        filters.append("occurred_at >= ?")
+        params.append(start_at)
+    if end_at:
+        filters.append("occurred_at <= ?")
+        params.append(end_at)
+    if filters:
+        sql += " WHERE " + " AND ".join(filters)
+    sql += " ORDER BY occurred_at ASC, created_at ASC"
+    return conn.execute(sql, tuple(params)).fetchall()
+
+
 def reset_merge_outputs(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM transaction_links")
     conn.execute("DELETE FROM canonical_transactions")
@@ -257,19 +298,36 @@ def insert_canonical_transaction(conn: sqlite3.Connection, row: CanonicalTransac
     conn.execute(
         """
         INSERT INTO canonical_transactions (
-          id, primary_transaction_id, amount, occurred_at, merchant, item_desc, category, source_summary, merge_confidence
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          id, canonical_key, primary_transaction_id, primary_platform, amount, occurred_at, occurred_date,
+          merchant, item_desc, category, source_summary, source_count, merge_confidence, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(canonical_key) DO UPDATE SET
+          primary_transaction_id = excluded.primary_transaction_id,
+          primary_platform = excluded.primary_platform,
+          amount = excluded.amount,
+          occurred_at = excluded.occurred_at,
+          occurred_date = excluded.occurred_date,
+          merchant = excluded.merchant,
+          item_desc = excluded.item_desc,
+          category = excluded.category,
+          source_summary = excluded.source_summary,
+          source_count = excluded.source_count,
+          merge_confidence = excluded.merge_confidence,
+          updated_at = CURRENT_TIMESTAMP
         """,
         (
             str(uuid.uuid4()),
+            row.canonical_key,
             row.primary_transaction_id,
+            row.primary_platform,
             row.amount,
             row.occurred_at,
+            row.occurred_date,
             row.merchant,
             row.item_desc,
             row.category,
             json.dumps(row.source_summary, ensure_ascii=False),
+            row.source_count,
             row.merge_confidence,
         ),
     )
@@ -335,6 +393,14 @@ def mark_attachment_decrypt_status(conn: sqlite3.Connection, attachment_id: str,
         """,
         (status, status, attachment_id),
     )
+    conn.execute(
+        """
+        UPDATE attachment_ingest_state
+        SET decrypt_status = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE attachment_id = ?
+        """,
+        (status, attachment_id),
+    )
 
 
 def mark_password_matched(conn: sqlite3.Connection, password_entry_id: str) -> None:
@@ -356,9 +422,20 @@ def mark_attachment_waiting_password(conn: sqlite3.Connection, attachment_id: st
         """,
         (attachment_id,),
     )
+    conn.execute(
+        """
+        UPDATE attachment_ingest_state
+        SET decrypt_status = 'pending',
+            ingest_status = 'pending',
+            updated_at = CURRENT_TIMESTAMP
+        WHERE attachment_id = ?
+        """,
+        (attachment_id,),
+    )
 
 
 def mark_attachment_decrypt_attempt(conn: sqlite3.Connection, attachment_id: str, success: bool, error_code: str) -> None:
+    decrypt_status = "success" if success else "failed"
     if success:
         conn.execute(
             """
@@ -375,6 +452,7 @@ def mark_attachment_decrypt_attempt(conn: sqlite3.Connection, attachment_id: str
     else:
         wait_for_password = 1 if error_code in {"BAD_PASSWORD", "NO_PASSWORD"} else 0
         force_manual = 1 if error_code in {"FILE_NOT_FOUND", "UNSUPPORTED_ARCHIVE"} else 0
+        decrypt_status = "manual_required" if force_manual else "failed"
         conn.execute(
             """
             UPDATE attachments
@@ -391,6 +469,16 @@ def mark_attachment_decrypt_attempt(conn: sqlite3.Connection, attachment_id: str
             """,
             (force_manual, wait_for_password, error_code, attachment_id),
         )
+    conn.execute(
+        """
+        UPDATE attachment_ingest_state
+        SET decrypt_status = ?,
+            ingest_status = CASE WHEN ? = 'success' THEN 'pending' ELSE ingest_status END,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE attachment_id = ?
+        """,
+        (decrypt_status, decrypt_status, attachment_id),
+    )
 
 
 def fetch_decrypted_attachments(conn: sqlite3.Connection, limit: int | None = None) -> list[sqlite3.Row]:
@@ -423,6 +511,62 @@ def mark_attachment_parsed(conn: sqlite3.Connection, attachment_id: str, success
         """,
         ("success" if success else "failed", 1 if success else 0, error_code, error_code, attachment_id),
     )
+    conn.execute(
+        """
+        UPDATE attachment_ingest_state
+        SET ingest_status = ?,
+            error_code = ?,
+            error_message = CASE WHEN ? IS NULL THEN error_message ELSE ? END,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE attachment_id = ?
+        """,
+        ("pending" if success else "failed", error_code, error_code, error_code, attachment_id),
+    )
+
+
+def mark_parsed_attachments_ingested(conn: sqlite3.Connection) -> int:
+    rows = conn.execute(
+        """
+        SELECT
+          a.id AS attachment_id,
+          a.platform AS platform,
+          a.file_sha256 AS file_sha256,
+          a.decrypt_status AS decrypt_status,
+          COUNT(t.id) AS txn_count
+        FROM attachments a
+        LEFT JOIN transactions t ON t.source_attachment_id = a.id
+        WHERE a.parse_status = 'success'
+        GROUP BY a.id, a.platform, a.file_sha256, a.decrypt_status
+        """
+    ).fetchall()
+    for row in rows:
+        conn.execute(
+            """
+            INSERT INTO attachment_ingest_state (
+              attachment_id, platform, file_sha256, decrypt_status, ingest_status,
+              rows_created, rows_updated, error_code, error_message, ingested_at, updated_at
+            ) VALUES (?, ?, ?, ?, 'success', ?, 0, NULL, NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            ON CONFLICT(attachment_id) DO UPDATE SET
+              platform = excluded.platform,
+              file_sha256 = excluded.file_sha256,
+              decrypt_status = excluded.decrypt_status,
+              ingest_status = 'success',
+              rows_created = excluded.rows_created,
+              rows_updated = excluded.rows_updated,
+              error_code = NULL,
+              error_message = NULL,
+              ingested_at = CURRENT_TIMESTAMP,
+              updated_at = CURRENT_TIMESTAMP
+            """,
+            (
+                row["attachment_id"],
+                row["platform"],
+                row["file_sha256"],
+                row["decrypt_status"],
+                int(row["txn_count"]),
+            ),
+        )
+    return len(rows)
 
 
 def get_sync_state(conn: sqlite3.Connection, key: str) -> str | None:

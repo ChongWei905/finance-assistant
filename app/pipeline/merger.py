@@ -113,18 +113,37 @@ def _to_canonical(primary: dict[str, Any], secondary: dict[str, Any] | None, con
     item_desc = _prefer_detail(primary.get("item_desc"), secondary.get("item_desc") if secondary else None)
     category = _prefer_detail(primary.get("category"), secondary.get("category") if secondary else None)
 
-    sources = [{"id": primary["id"], "platform": primary.get("platform")}]
+    sources = [
+        {
+            "id": primary["id"],
+            "platform": primary.get("platform"),
+            "source_attachment_id": primary.get("source_attachment_id"),
+        }
+    ]
     if secondary:
-        sources.append({"id": secondary["id"], "platform": secondary.get("platform")})
+        sources.append(
+            {
+                "id": secondary["id"],
+                "platform": secondary.get("platform"),
+                "source_attachment_id": secondary.get("source_attachment_id"),
+            }
+        )
+
+    occurred_at = primary.get("occurred_at")
+    occurred_date = _extract_date(occurred_at)
 
     return CanonicalTransactionRow(
+        canonical_key=f"tx:{primary['id']}",
         primary_transaction_id=primary["id"],
+        primary_platform=primary.get("platform"),
         amount=_to_float(primary.get("amount")),
-        occurred_at=primary.get("occurred_at"),
+        occurred_at=occurred_at,
+        occurred_date=occurred_date,
         merchant=merchant,
         item_desc=item_desc,
         category=category,
         source_summary={"sources": sources},
+        source_count=len(sources),
         merge_confidence=confidence,
     )
 
@@ -166,3 +185,13 @@ def _prefer_detail(primary_value: Any, secondary_value: Any) -> str | None:
         return secondary_text
     return primary_text or secondary_text
 
+
+def _extract_date(value: Any) -> str | None:
+    if not value:
+        return None
+    text = str(value)
+    if "T" in text:
+        return text.split("T", 1)[0]
+    if " " in text:
+        return text.split(" ", 1)[0]
+    return text[:10] if len(text) >= 10 else None

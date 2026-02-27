@@ -256,29 +256,58 @@ personal_assistant/
 1. 记录“主记录”和“补充记录”的关联关系。
 2. 保留匹配依据，支持后续重算与人工核查。
 
-## 7.6 `canonical_transactions`（新增，逻辑视图或实体表）
+## 7.6 `canonical_transactions`（新增，实体事实表）
 
-建议起步先做逻辑视图，必要时再落实体表。
+从当前版本开始，`canonical_transactions` 不再只是逻辑视图，而是“周报唯一事实表”。
 
-核心字段：
+建议字段（在现有字段上补充）：
 
 - `id`
+- `canonical_key`（UNIQUE，幂等键）
 - `primary_transaction_id`
+- `primary_platform`
 - `amount`
 - `occurred_at`
+- `occurred_date`（`YYYY-MM-DD`）
 - `merchant`
 - `item_desc`
 - `category`
-- `source_summary`
+- `source_summary`（JSON）
+- `source_count`
 - `merge_confidence`
+- `created_at`
+- `updated_at`
+
+用途与约束：
+
+1. 周报、趋势、类目统计只读取本表，不再直接读取 `transactions`。
+2. 一笔 canonical 记录可由 1 条 `cmb` 主记录 + 0..N 条 `alipay/wechat` 补充记录构成。
+3. 若无法匹配到 `cmb`，允许由单一来源记录直接落到 canonical。
+4. 必须支持 UPSERT 幂等更新，防止重跑时重复入账。
+
+## 7.7 `attachment_ingest_state`（新增）
+
+用于记录“解压后的账单是否已导入 canonical”。
+
+- `attachment_id` TEXT PK
+- `platform` TEXT
+- `file_sha256` TEXT
+- `decrypt_status` TEXT
+- `ingest_status` TEXT (`pending` / `success` / `failed`)
+- `rows_created` INTEGER
+- `rows_updated` INTEGER
+- `error_code` TEXT
+- `error_message` TEXT
+- `ingested_at` DATETIME
+- `updated_at` DATETIME
 
 用途：
 
-1. 周报与统计分析默认从这里读取。
-2. 一笔 canonical 记录可能由 1 条招商银行记录 + 1 条支付宝或微信记录组成。
-3. 若未匹配成功，也允许由单一来源直接构成 canonical 记录。
+1. 防止同一附件反复导入。
+2. 支持失败重跑与审计定位。
+3. 作为“是否已经录入过”唯一依据。
 
-## 7.7 `job_runs`
+## 7.8 `job_runs`
 
 - `id` TEXT PK
 - `job_name` TEXT
@@ -287,7 +316,7 @@ personal_assistant/
 - `status` TEXT
 - `summary` TEXT
 
-## 7.8 `sync_state`（新增）
+## 7.9 `sync_state`（新增）
 
 - `key` TEXT PK
 - `value` TEXT
@@ -322,13 +351,16 @@ personal_assistant/
 2. `process_mail`：识别邮件类型（账单附件 / 密码 / 其他）。
 3. `resolve_password`：密码邮件入库后，触发“待密码附件”重试任务。
 4. `decrypt_attachment`：解压任务独立执行并更新状态。
-5. `parse_attachment`：仅对解压成功附件解析入库。
+5. `parse_attachment`：仅对解压成功附件解析原始交易。
+6. `ingest_canonical`：将解析结果归并写入 `canonical_transactions`（UPSERT）。
+7. `mark_attachment_ingested`：更新 `attachment_ingest_state` 为 `success/failed`。
 
 ### 重启恢复
 
 1. 进程启动时先读取 `sync_state.imap_last_uid`。
 2. 从该 UID 后续增量拉取邮件。
 3. 未完成附件任务按状态自动恢复重试。
+4. `attachment_ingest_state=success` 的附件默认跳过，不重复入 canonical。
 
 ### 并发控制
 
@@ -360,6 +392,12 @@ personal_assistant/
 4. 备注 / `item_desc`：优先 `alipay` / `wechat`
 5. 分类：基于合并后的商户与备注再分类
 6. 原始来源列表：始终保留
+
+## 8.4 周报读取口径（关键约束）
+
+1. 周报查询层禁止直接汇总 `transactions.amount`。
+2. 周报所有聚合（总额、环比、类目、Top 商户）统一读取 `canonical_transactions`。
+3. `transactions` 与 `transaction_links` 仅用于审计、回溯和重建，不直接参与周报金额口径。
 
 ## 9. 分类策略设计（规则 + LLM）
 
@@ -495,6 +533,7 @@ python -m app.main run-scheduler
 3. 招商银行 parser 接入（至少完成原始入库）
 4. 去重入库
 5. 邮件游标持久化（`imap_last_uid`）与增量拉取
+6. canonical 实体事实表与 `attachment_ingest_state` 导入闭环
 
 ## M3（3-4天）
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -82,26 +83,59 @@ def _pick_best_secondary(
 ) -> dict[str, Any] | None:
     best: tuple[float, dict[str, Any]] | None = None
     primary_amount = _to_float(primary.get("amount"))
-    primary_time = _parse_time(primary.get("occurred_at"))
-    if primary_amount is None or primary_time is None:
+    primary_time_raw = primary.get("occurred_at")
+    primary_time = _parse_time(primary_time_raw)
+    primary_has_time = _has_time_component(primary_time_raw)
+    primary_date = _extract_date(primary_time_raw)
+    if primary_amount is None or not primary_date:
         return None
+
+    platform_hint = _infer_secondary_platform_hint(primary)
 
     for row in candidates:
         if row["id"] not in unmatched_ids:
             continue
         amount = _to_float(row.get("amount"))
+        secondary_time_raw = row.get("occurred_at")
         when = _parse_time(row.get("occurred_at"))
+        secondary_has_time = _has_time_component(secondary_time_raw)
+        secondary_date = _extract_date(secondary_time_raw)
         if amount is None or when is None:
             continue
 
         if abs(primary_amount - amount) > 0.01:
             continue
 
-        minutes_diff = abs((primary_time - when).total_seconds()) / 60
-        if minutes_diff > window_minutes:
+        if platform_hint is not None and row.get("platform") != platform_hint:
             continue
 
-        rank = minutes_diff
+        if primary_has_time and secondary_has_time and primary_time is not None:
+            minutes_diff = abs((primary_time - when).total_seconds()) / 60
+            if minutes_diff > window_minutes:
+                continue
+            rank = minutes_diff
+        else:
+            # CMB PDF usually only has date (no time). Use date-level matching.
+            if secondary_date != primary_date:
+                continue
+            rank = 24 * 60.0
+            merchant_bonus = _merchant_similarity_bonus(primary, row)
+            if platform_hint is None:
+                # If no channel hint, require either merchant similarity
+                # or a unique same-day same-amount secondary candidate.
+                unique_fallback = _is_unique_day_amount_candidate(
+                    candidates=candidates,
+                    unmatched_ids=unmatched_ids,
+                    date_value=primary_date,
+                    amount_value=primary_amount,
+                )
+                if merchant_bonus < 8.0 and not unique_fallback:
+                    continue
+            rank -= merchant_bonus
+        if primary_has_time and secondary_has_time:
+            rank -= _merchant_similarity_bonus(primary, row)
+        if platform_hint is not None:
+            rank -= 120.0
         if best is None or rank < best[0]:
             best = (rank, row)
 
@@ -149,10 +183,18 @@ def _to_canonical(primary: dict[str, Any], secondary: dict[str, Any] | None, con
 
 
 def _confidence(primary: dict[str, Any], secondary: dict[str, Any], window_minutes: int) -> float:
-    p_time = _parse_time(primary.get("occurred_at"))
+    p_raw = primary.get("occurred_at")
+    s_raw = secondary.get("occurred_at")
+    p_has_time = _has_time_component(p_raw)
+    s_has_time = _has_time_component(s_raw)
+    p_time = _parse_time(p_raw)
     s_time = _parse_time(secondary.get("occurred_at"))
     if p_time is None or s_time is None:
-        return 0.8
+        return 0.75
+    if not (p_has_time and s_has_time):
+        if _extract_date(p_raw) == _extract_date(s_raw):
+            return 0.88
+        return 0.72
     minutes_diff = abs((p_time - s_time).total_seconds()) / 60
     time_score = max(0.0, 1 - (minutes_diff / max(window_minutes, 1)))
     return round(0.7 + 0.3 * time_score, 3)
@@ -195,3 +237,63 @@ def _extract_date(value: Any) -> str | None:
     if " " in text:
         return text.split(" ", 1)[0]
     return text[:10] if len(text) >= 10 else None
+
+
+def _has_time_component(value: Any) -> bool:
+    if not value:
+        return False
+    text = str(value)
+    if "T" in text:
+        right = text.split("T", 1)[1]
+        return ":" in right
+    if " " in text:
+        right = text.split(" ", 1)[1]
+        return ":" in right
+    return False
+
+
+def _infer_secondary_platform_hint(primary: dict[str, Any]) -> str | None:
+    text = f"{primary.get('merchant', '')} {primary.get('item_desc', '')}".lower()
+    if "支付宝" in text or "alipay" in text:
+        return "alipay"
+    if "微信" in text or "wechat" in text:
+        return "wechat"
+    return None
+
+
+def _merchant_similarity_bonus(primary: dict[str, Any], secondary: dict[str, Any]) -> float:
+    p = f"{primary.get('merchant', '')} {primary.get('item_desc', '')}".strip()
+    s = f"{secondary.get('merchant', '')} {secondary.get('item_desc', '')}".strip()
+    if not p or not s:
+        return 0.0
+    if p in s or s in p:
+        return 40.0
+    # crude token overlap for latin-word merchants, safe fallback for CN text.
+    p_tokens = {x for x in re.split(r"[^0-9A-Za-z\u4e00-\u9fff]+", p) if len(x) >= 2}
+    s_tokens = {x for x in re.split(r"[^0-9A-Za-z\u4e00-\u9fff]+", s) if len(x) >= 2}
+    if not p_tokens or not s_tokens:
+        return 0.0
+    overlap = len(p_tokens & s_tokens)
+    return float(min(overlap, 3) * 8)
+
+
+def _is_unique_day_amount_candidate(
+    candidates: list[dict[str, Any]],
+    unmatched_ids: set[str],
+    date_value: str,
+    amount_value: float,
+) -> bool:
+    matched = 0
+    for row in candidates:
+        if row.get("id") not in unmatched_ids:
+            continue
+        row_amount = _to_float(row.get("amount"))
+        if row_amount is None or abs(row_amount - amount_value) > 0.01:
+            continue
+        row_date = _extract_date(row.get("occurred_at"))
+        if row_date != date_value:
+            continue
+        matched += 1
+        if matched > 1:
+            return False
+    return matched == 1

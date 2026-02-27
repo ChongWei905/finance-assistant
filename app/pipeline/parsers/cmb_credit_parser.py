@@ -28,10 +28,15 @@ def _parse_pages(pages_text: list[str], file_name: str) -> list[dict]:
 
     records: list[dict] = []
     global_seq = 0
+    current_section: str | None = None
     for page_idx, text in enumerate(pages_text, start=1):
         for line in text.splitlines():
             line_compact = " ".join(line.split())
             if not line_compact:
+                continue
+
+            if line_compact in {"还款", "退款", "消费"}:
+                current_section = line_compact
                 continue
 
             match = LINE_PATTERN.match(line_compact)
@@ -48,6 +53,7 @@ def _parse_pages(pages_text: list[str], file_name: str) -> list[dict]:
             amount = _parse_amount(rmb_amount)
             if amount is None:
                 continue
+            amount = _apply_section_sign(amount=amount, section=current_section)
 
             global_seq += 1
             trans_date = _to_date(trans_mmdd, statement_year, statement_month)
@@ -81,6 +87,7 @@ def _parse_pages(pages_text: list[str], file_name: str) -> list[dict]:
                         "source": "cmb_credit_pdf",
                         "page": page_idx,
                         "seq": global_seq,
+                        "section": current_section,
                     },
                 }
             )
@@ -124,9 +131,17 @@ def _parse_amount(raw: str | None) -> float | None:
     if cleaned in {"", "-", "."}:
         return None
     try:
-        return abs(float(cleaned))
+        return float(cleaned)
     except ValueError:
         return None
+
+
+def _apply_section_sign(amount: float, section: str | None) -> float:
+    if section == "消费":
+        return -abs(amount)
+    if section in {"退款", "还款"}:
+        return abs(amount)
+    return amount
 
 
 def _build_external_id(

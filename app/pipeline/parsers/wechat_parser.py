@@ -13,6 +13,7 @@ def parse_wechat_statement(file_path: Path) -> list[dict]:
     records: list[dict] = []
     for row in rows:
         amount = _parse_amount(_pick_value(row, ["金额(元)", "金额（元）", "金额", "交易金额"]))
+        amount = _apply_income_expense_sign(amount=amount, row=row)
         occurred_at = _pick_value(row, ["交易时间", "创建时间", "记账时间"])
         external_id = _pick_value(row, ["交易单号", "微信交易单号", "商户单号"])
         merchant = _pick_value(row, ["交易对方", "商户", "交易对方(收款方)"])
@@ -109,9 +110,20 @@ def _parse_amount(raw: str | None) -> float | None:
     if cleaned in {"", "-", "."}:
         return None
     try:
-        return abs(float(cleaned))
+        return float(cleaned)
     except ValueError:
         return None
+
+
+def _apply_income_expense_sign(amount: float | None, row: dict[str, str]) -> float | None:
+    if amount is None:
+        return None
+    direction = (_pick_value(row, ["收/支", "收支", "资金流向", "交易方向"]) or "").strip()
+    if "支出" in direction:
+        return -abs(amount)
+    if "收入" in direction:
+        return abs(amount)
+    return amount
 
 
 def _normalize_datetime(raw: str | None) -> str | None:

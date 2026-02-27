@@ -12,8 +12,8 @@ class ParserTests(unittest.TestCase):
     def test_parse_alipay_csv(self) -> None:
         content = "\n".join(
             [
-                "交易号,交易创建时间,交易对方,商品名称,金额（元）",
-                "2026001,2026-02-27 10:00:00,瑞幸咖啡,生椰拿铁,25.60",
+                "交易号,交易创建时间,交易对方,商品名称,收/支,金额（元）",
+                "2026001,2026-02-27 10:00:00,瑞幸咖啡,生椰拿铁,支出,25.60",
             ]
         )
         with tempfile.TemporaryDirectory() as td:
@@ -22,13 +22,13 @@ class ParserTests(unittest.TestCase):
             rows = parse_alipay_statement(path)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["external_id"], "2026001")
-        self.assertEqual(rows[0]["amount"], 25.60)
+        self.assertEqual(rows[0]["amount"], -25.60)
 
     def test_parse_wechat_csv(self) -> None:
         content = "\n".join(
             [
-                "交易时间,交易单号,交易对方,商品,金额(元),备注",
-                "2026-02-27 10:00:00,wx0001,美团外卖,午饭,18.80,工作日",
+                "交易时间,交易单号,交易对方,商品,收/支,金额(元),备注",
+                "2026-02-27 10:00:00,wx0001,美团外卖,午饭,支出,18.80,工作日",
             ]
         )
         with tempfile.TemporaryDirectory() as td:
@@ -37,7 +37,7 @@ class ParserTests(unittest.TestCase):
             rows = parse_wechat_statement(path)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["external_id"], "wx0001")
-        self.assertEqual(rows[0]["amount"], 18.80)
+        self.assertEqual(rows[0]["amount"], -18.80)
 
     def test_parse_wechat_xlsx(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -66,7 +66,7 @@ class ParserTests(unittest.TestCase):
 
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["external_id"], "wx0002")
-        self.assertEqual(rows[0]["amount"], 18.80)
+        self.assertEqual(rows[0]["amount"], -18.80)
 
     def test_parse_cmb_pdf_text(self) -> None:
         text = "\n".join(
@@ -78,7 +78,7 @@ class ParserTests(unittest.TestCase):
         rows = _parse_pdf_text(text)
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[0]["occurred_at"], "2026-02-20")
-        self.assertEqual(rows[0]["amount"], 25.60)
+        self.assertEqual(rows[0]["amount"], -25.60)
 
 
 if __name__ == "__main__":

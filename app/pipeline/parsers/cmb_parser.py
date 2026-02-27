@@ -18,12 +18,7 @@ def parse_cmb_statement(file_path: Path) -> list[dict]:
     rows = _iter_csv_or_tsv_rows(file_path)
     records: list[dict] = []
     for row in rows:
-        amount = _parse_amount(
-            _pick_value(
-                row,
-                ["交易金额", "金额", "发生额", "借方发生额", "贷方发生额", "本次金额"],
-            )
-        )
+        amount = _extract_csv_signed_amount(row)
         occurred_at = _pick_value(row, ["交易日期", "记账日期", "交易时间", "入账时间"])
         merchant = _pick_value(row, ["交易对手", "摘要", "交易渠道", "对方户名", "用途"])
         external_id = _pick_value(row, ["交易流水号", "流水号", "凭证号", "交易序号"])
@@ -132,9 +127,30 @@ def _parse_amount(raw: str | None) -> float | None:
     if cleaned in {"", "-", "."}:
         return None
     try:
-        return abs(float(cleaned))
+        return float(cleaned)
     except ValueError:
         return None
+
+
+def _extract_csv_signed_amount(row: dict[str, str]) -> float | None:
+    debit = _parse_amount(_pick_value(row, ["借方发生额"]))
+    credit = _parse_amount(_pick_value(row, ["贷方发生额"]))
+    if debit is not None and credit is None:
+        return -abs(debit)
+    if credit is not None and debit is None:
+        return abs(credit)
+    if debit is not None and credit is not None:
+        return abs(credit) - abs(debit)
+
+    amount = _parse_amount(_pick_value(row, ["交易金额", "金额", "发生额", "本次金额"]))
+    direction = (_pick_value(row, ["收/支", "收支", "资金流向", "借贷标志"]) or "").strip()
+    if amount is None:
+        return None
+    if "支出" in direction or "借" == direction:
+        return -abs(amount)
+    if "收入" in direction or "贷" == direction:
+        return abs(amount)
+    return amount
 
 
 def _normalize_datetime(raw: str | None) -> str | None:

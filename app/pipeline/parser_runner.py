@@ -7,9 +7,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.db.repositories import (
-    TransactionRow,
+    SourceTransactionRow,
     fetch_decrypted_attachments,
-    insert_transaction,
+    insert_source_transaction,
     mark_attachment_parsed,
 )
 from app.pipeline.normalizer import normalize_record
@@ -29,6 +29,7 @@ class ParseStats:
     parsed_records: int = 0
     inserted_records: int = 0
     skipped_duplicates: int = 0
+    filtered_records: int = 0
 
     def as_dict(self) -> dict[str, int]:
         return {
@@ -37,6 +38,7 @@ class ParseStats:
             "parsed_records": self.parsed_records,
             "inserted_records": self.inserted_records,
             "skipped_duplicates": self.skipped_duplicates,
+            "filtered_records": self.filtered_records,
         }
 
 
@@ -71,9 +73,13 @@ def parse_decrypted_attachments(conn, extract_root: Path, limit: int | None = No
             stats.parsed_records += len(parsed)
             for payload in parsed:
                 normalized = normalize_record(platform=platform or "unknown", payload=payload)
-                inserted = insert_transaction(
+                if _should_drop_source_record(platform=platform, normalized=normalized):
+                    stats.filtered_records += 1
+                    continue
+
+                insert_source_transaction(
                     conn,
-                    TransactionRow(
+                    SourceTransactionRow(
                         id=str(uuid.uuid4()),
                         platform=normalized["platform"],
                         external_id=normalized.get("external_id"),
@@ -82,15 +88,11 @@ def parse_decrypted_attachments(conn, extract_root: Path, limit: int | None = No
                         merchant=normalized.get("merchant"),
                         item_desc=normalized.get("item_desc"),
                         category=normalized.get("category"),
-                        category_confidence=None,
                         source_attachment_id=attachment_id,
                         raw_payload=json.dumps(normalized.get("raw_payload", {}), ensure_ascii=False),
                     ),
                 )
-                if inserted:
-                    stats.inserted_records += 1
-                else:
-                    stats.skipped_duplicates += 1
+                stats.inserted_records += 1
 
         if parse_failed:
             mark_attachment_parsed(conn, attachment_id, success=False, error_code="PARSE_EXCEPTION")
@@ -114,3 +116,21 @@ def _parse_by_platform(platform: str | None, file_path: Path) -> list[dict]:
     if platform == "meituan":
         return parse_meituan_statement(file_path)
     raise ValueError(f"unsupported platform for parser: {platform}")
+
+
+def _should_drop_source_record(platform: str | None, normalized: dict) -> bool:
+    if platform != "cmb":
+        return False
+
+    merchant = str(normalized.get("merchant") or "")
+    item_desc = str(normalized.get("item_desc") or "")
+    text = f"{merchant} {item_desc}"
+    drop_keywords = [
+        "朝朝宝",
+        "零存整取",
+        "信用卡还款",
+        "信用卡预约还款",
+        "掌上生活还款",
+        "信用卡还",
+    ]
+    return any(keyword in text for keyword in drop_keywords)

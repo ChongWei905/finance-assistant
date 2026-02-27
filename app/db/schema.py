@@ -65,6 +65,62 @@ CREATE TABLE IF NOT EXISTS transactions (
   UNIQUE(platform, external_id)
 );
 
+CREATE TABLE IF NOT EXISTS source_transactions_alipay (
+  id TEXT PRIMARY KEY,
+  source_attachment_id TEXT NOT NULL,
+  external_id TEXT,
+  occurred_at DATETIME,
+  amount NUMERIC,
+  merchant TEXT,
+  item_desc TEXT,
+  category TEXT,
+  raw_payload TEXT,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(source_attachment_id) REFERENCES attachments(id)
+);
+
+CREATE TABLE IF NOT EXISTS source_transactions_wechat (
+  id TEXT PRIMARY KEY,
+  source_attachment_id TEXT NOT NULL,
+  external_id TEXT,
+  occurred_at DATETIME,
+  amount NUMERIC,
+  merchant TEXT,
+  item_desc TEXT,
+  category TEXT,
+  raw_payload TEXT,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(source_attachment_id) REFERENCES attachments(id)
+);
+
+CREATE TABLE IF NOT EXISTS source_transactions_cmb (
+  id TEXT PRIMARY KEY,
+  source_attachment_id TEXT NOT NULL,
+  external_id TEXT,
+  occurred_at DATETIME,
+  amount NUMERIC,
+  merchant TEXT,
+  item_desc TEXT,
+  category TEXT,
+  raw_payload TEXT,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(source_attachment_id) REFERENCES attachments(id)
+);
+
+CREATE TABLE IF NOT EXISTS source_transactions_cmb_cc (
+  id TEXT PRIMARY KEY,
+  source_attachment_id TEXT NOT NULL,
+  external_id TEXT,
+  occurred_at DATETIME,
+  amount NUMERIC,
+  merchant TEXT,
+  item_desc TEXT,
+  category TEXT,
+  raw_payload TEXT,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(source_attachment_id) REFERENCES attachments(id)
+);
+
 CREATE TABLE IF NOT EXISTS transaction_links (
   id TEXT PRIMARY KEY,
   primary_transaction_id TEXT NOT NULL,
@@ -133,6 +189,10 @@ CREATE INDEX IF NOT EXISTS idx_txn_platform_time ON transactions(platform, occur
 CREATE INDEX IF NOT EXISTS idx_link_primary ON transaction_links(primary_transaction_id);
 CREATE INDEX IF NOT EXISTS idx_canonical_primary ON canonical_transactions(primary_transaction_id);
 CREATE INDEX IF NOT EXISTS idx_ingest_status ON attachment_ingest_state(ingest_status, updated_at);
+CREATE INDEX IF NOT EXISTS idx_source_alipay_attachment ON source_transactions_alipay(source_attachment_id);
+CREATE INDEX IF NOT EXISTS idx_source_wechat_attachment ON source_transactions_wechat(source_attachment_id);
+CREATE INDEX IF NOT EXISTS idx_source_cmb_attachment ON source_transactions_cmb(source_attachment_id);
+CREATE INDEX IF NOT EXISTS idx_source_cmb_cc_attachment ON source_transactions_cmb_cc(source_attachment_id);
 """
 
 

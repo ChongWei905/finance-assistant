@@ -5,10 +5,10 @@ import uuid
 from app.db.repositories import (
     AttachmentRow,
     EmailRow,
-    TransactionRow,
+    SourceTransactionRow,
     insert_attachment,
     insert_email,
-    insert_transaction,
+    insert_source_transaction,
     mark_parsed_attachments_ingested,
 )
 from app.db.schema import create_tables
@@ -62,9 +62,9 @@ class AttachmentIngestStateTests(unittest.TestCase):
         ).fetchone()
         self.assertEqual(dict(pending), {"ingest_status": "pending", "decrypt_status": "success", "rows_created": 0})
 
-        insert_transaction(
+        insert_source_transaction(
             self.conn,
-            TransactionRow(
+            SourceTransactionRow(
                 id=str(uuid.uuid4()),
                 platform="alipay",
                 external_id="ali_100",
@@ -73,7 +73,6 @@ class AttachmentIngestStateTests(unittest.TestCase):
                 merchant="测试商户",
                 item_desc="测试商品",
                 category=None,
-                category_confidence=None,
                 source_attachment_id=attachment_id,
                 raw_payload=None,
             ),

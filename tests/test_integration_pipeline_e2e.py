@@ -80,9 +80,7 @@ class IntegrationPipelineE2ERealFullTests(unittest.TestCase):
         self.assertGreater(int(cc_attachment_stats["total"] or 0), 0)
         self.assertEqual(int(cc_attachment_stats["total"] or 0), int(cc_attachment_stats["parsed_success"] or 0))
 
-        cc_tx_count = conn.execute(
-            "SELECT COUNT(1) FROM transactions WHERE platform = 'cmb_cc'"
-        ).fetchone()[0]
+        cc_tx_count = conn.execute("SELECT COUNT(1) FROM source_transactions_cmb_cc").fetchone()[0]
         self.assertGreater(int(cc_tx_count), 0)
 
         conn.close()
@@ -136,7 +134,19 @@ class IntegrationPipelineE2ERealFullTests(unittest.TestCase):
             report_dir / f"real_full_transactions_{ts}.csv",
             """
             SELECT id, platform, external_id, occurred_at, amount, merchant, item_desc, source_attachment_id
-            FROM transactions
+            FROM (
+              SELECT id, 'alipay' AS platform, external_id, occurred_at, amount, merchant, item_desc, source_attachment_id, created_at
+              FROM source_transactions_alipay
+              UNION ALL
+              SELECT id, 'wechat' AS platform, external_id, occurred_at, amount, merchant, item_desc, source_attachment_id, created_at
+              FROM source_transactions_wechat
+              UNION ALL
+              SELECT id, 'cmb' AS platform, external_id, occurred_at, amount, merchant, item_desc, source_attachment_id, created_at
+              FROM source_transactions_cmb
+              UNION ALL
+              SELECT id, 'cmb_cc' AS platform, external_id, occurred_at, amount, merchant, item_desc, source_attachment_id, created_at
+              FROM source_transactions_cmb_cc
+            ) all_rows
             ORDER BY occurred_at ASC, created_at ASC
             """,
             ["id", "platform", "external_id", "occurred_at", "amount", "merchant", "item_desc", "source_attachment_id"],
@@ -186,7 +196,19 @@ class IntegrationPipelineE2ERealFullTests(unittest.TestCase):
             report_dir / "integration_transactions.csv",
             """
             SELECT id, platform, external_id, occurred_at, amount, merchant, item_desc, source_attachment_id
-            FROM transactions
+            FROM (
+              SELECT id, 'alipay' AS platform, external_id, occurred_at, amount, merchant, item_desc, source_attachment_id, created_at
+              FROM source_transactions_alipay
+              UNION ALL
+              SELECT id, 'wechat' AS platform, external_id, occurred_at, amount, merchant, item_desc, source_attachment_id, created_at
+              FROM source_transactions_wechat
+              UNION ALL
+              SELECT id, 'cmb' AS platform, external_id, occurred_at, amount, merchant, item_desc, source_attachment_id, created_at
+              FROM source_transactions_cmb
+              UNION ALL
+              SELECT id, 'cmb_cc' AS platform, external_id, occurred_at, amount, merchant, item_desc, source_attachment_id, created_at
+              FROM source_transactions_cmb_cc
+            ) all_rows
             ORDER BY occurred_at ASC, created_at ASC
             """,
             ["id", "platform", "external_id", "occurred_at", "amount", "merchant", "item_desc", "source_attachment_id"],

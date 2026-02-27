@@ -60,6 +60,20 @@ class TransactionRow:
 
 
 @dataclass
+class SourceTransactionRow:
+    id: str
+    platform: str
+    external_id: str | None
+    occurred_at: str | None
+    amount: float | None
+    merchant: str | None
+    item_desc: str | None
+    category: str | None
+    source_attachment_id: str
+    raw_payload: str | None
+
+
+@dataclass
 class TransactionLinkRow:
     primary_transaction_id: str
     secondary_transaction_id: str
@@ -191,6 +205,41 @@ def requeue_waiting_attachments(conn: sqlite3.Connection, platform: str) -> int:
         (platform,),
     )
     return int(cursor.rowcount)
+
+
+def _source_table_for_platform(platform: str) -> str:
+    mapping = {
+        "alipay": "source_transactions_alipay",
+        "wechat": "source_transactions_wechat",
+        "cmb": "source_transactions_cmb",
+        "cmb_cc": "source_transactions_cmb_cc",
+    }
+    table = mapping.get(platform)
+    if table is None:
+        raise ValueError(f"unsupported source transaction platform: {platform}")
+    return table
+
+
+def insert_source_transaction(conn: sqlite3.Connection, row: SourceTransactionRow) -> None:
+    table = _source_table_for_platform(row.platform)
+    conn.execute(
+        f"""
+        INSERT INTO {table} (
+          id, source_attachment_id, external_id, occurred_at, amount, merchant, item_desc, category, raw_payload
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            row.id,
+            row.source_attachment_id,
+            row.external_id,
+            row.occurred_at,
+            row.amount,
+            row.merchant,
+            row.item_desc,
+            row.category,
+            row.raw_payload,
+        ),
+    )
 
 
 def insert_transaction(conn: sqlite3.Connection, row: TransactionRow) -> bool:
@@ -532,11 +581,23 @@ def mark_parsed_attachments_ingested(conn: sqlite3.Connection) -> int:
           a.platform AS platform,
           a.file_sha256 AS file_sha256,
           a.decrypt_status AS decrypt_status,
-          COUNT(t.id) AS txn_count
+          COALESCE(src.txn_count, 0) AS txn_count
         FROM attachments a
-        LEFT JOIN transactions t ON t.source_attachment_id = a.id
+        LEFT JOIN (
+          SELECT source_attachment_id AS attachment_id, COUNT(1) AS txn_count
+          FROM (
+            SELECT source_attachment_id FROM source_transactions_alipay
+            UNION ALL
+            SELECT source_attachment_id FROM source_transactions_wechat
+            UNION ALL
+            SELECT source_attachment_id FROM source_transactions_cmb
+            UNION ALL
+            SELECT source_attachment_id FROM source_transactions_cmb_cc
+          ) all_source_rows
+          GROUP BY source_attachment_id
+        ) src ON src.attachment_id = a.id
         WHERE a.parse_status = 'success'
-        GROUP BY a.id, a.platform, a.file_sha256, a.decrypt_status
+        GROUP BY a.id, a.platform, a.file_sha256, a.decrypt_status, src.txn_count
         """
     ).fetchall()
     for row in rows:

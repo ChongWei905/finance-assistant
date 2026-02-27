@@ -50,8 +50,7 @@ def decrypt_pending_attachments(conn, extract_root: Path, master_key: str, limit
         candidates = fetch_password_candidates(
             conn=conn,
             platform=target.platform,
-            file_sha256=target.file_sha256,
-            batch_id=target.batch_id,
+            attachment_created_at=target.created_at,
         )
         if not candidates:
             stats.no_password += 1

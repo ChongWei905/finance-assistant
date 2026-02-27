@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import imaplib
 import logging
+import re
 import sqlite3
 import uuid
 from dataclasses import dataclass
@@ -12,6 +14,8 @@ from email.message import EmailMessage
 from email.parser import BytesParser
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+from urllib.parse import unquote
+from urllib.request import Request, urlopen
 
 from app.collector.password_ingestor import ingest_password_email
 from app.db.repositories import (
@@ -173,6 +177,8 @@ class EmailCollector:
             return "password"
         for _part in message.iter_attachments():
             return "attachment"
+        if _extract_wechat_download_links(message):
+            return "attachment"
         return "other"
 
     def _write_raw_email(self, email_id: str, raw_email: bytes) -> Path:
@@ -187,25 +193,15 @@ class EmailCollector:
             if payload is None:
                 continue
             file_name = part.get_filename() or f"attachment_{index}.bin"
-            attachment_path = self._write_attachment(email_id=email_id, file_name=file_name, payload=payload)
-            file_sha256 = hashlib.sha256(payload).hexdigest()
-            platform = _infer_platform(subject=subject, file_name=file_name)
+            self._persist_attachment(email_id=email_id, subject=subject, file_name=file_name, payload=payload)
+            count += 1
 
-            insert_attachment(
-                self.conn,
-                AttachmentRow(
-                    id=str(uuid.uuid4()),
-                    email_id=email_id,
-                    platform=platform,
-                    file_name=file_name,
-                    file_path=str(attachment_path),
-                    file_sha256=file_sha256,
-                    encrypted=1 if _is_archive(file_name) else 0,
-                    decrypt_status="pending",
-                    batch_id=None,
-                    occurred_week=None,
-                ),
-            )
+        for url in _extract_wechat_download_links(message):
+            downloaded = self._download_wechat_attachment(url)
+            if downloaded is None:
+                continue
+            file_name, payload = downloaded
+            self._persist_attachment(email_id=email_id, subject=subject, file_name=file_name, payload=payload)
             count += 1
         return count
 
@@ -216,6 +212,44 @@ class EmailCollector:
         out_path = day_dir / f"{email_id}_{safe_name}"
         out_path.write_bytes(payload)
         return out_path
+
+    def _persist_attachment(self, email_id: str, subject: str, file_name: str, payload: bytes) -> None:
+        attachment_path = self._write_attachment(email_id=email_id, file_name=file_name, payload=payload)
+        file_sha256 = hashlib.sha256(payload).hexdigest()
+        platform = _infer_platform(subject=subject, file_name=file_name)
+        insert_attachment(
+            self.conn,
+            AttachmentRow(
+                id=str(uuid.uuid4()),
+                email_id=email_id,
+                platform=platform,
+                file_name=file_name,
+                file_path=str(attachment_path),
+                file_sha256=file_sha256,
+                encrypted=1 if _is_archive(file_name) else 0,
+                decrypt_status="pending",
+                batch_id=None,
+                occurred_week=None,
+            ),
+        )
+
+    def _download_wechat_attachment(self, url: str) -> tuple[str, bytes] | None:
+        request = Request(url, headers={"User-Agent": "bill-assistant/1.0"})
+        try:
+            with urlopen(request, timeout=25) as response:
+                payload = response.read()
+                if not payload.startswith(b"PK"):
+                    return None
+                content_disposition = response.headers.get("Content-Disposition", "")
+                file_name = _filename_from_content_disposition(content_disposition)
+                if not file_name:
+                    file_name = f"wechat_statement_{datetime.now(tz=UTC).strftime('%Y%m%d_%H%M%S')}.zip"
+                if not file_name.lower().endswith(".zip"):
+                    file_name += ".zip"
+                return file_name, payload
+        except Exception:  # noqa: BLE001
+            logger.exception("failed to download wechat attachment from email link")
+            return None
 
     def _handle_password_email(
         self,
@@ -246,7 +280,7 @@ class EmailCollector:
                 email_id=email_id,
                 platform=payload.platform,
                 batch_id=payload.batch_id,
-                file_sha256=payload.file_sha256,
+                file_sha256=None,
                 password_ciphertext=cipher,
                 match_status="unused",
                 expires_at=expires_at.isoformat(),
@@ -303,3 +337,51 @@ def _extract_text_body(message: EmailMessage) -> str:
         return ""
     content = message.get_content()
     return content.strip() if isinstance(content, str) else ""
+
+
+def _extract_wechat_download_links(message: EmailMessage) -> list[str]:
+    texts: list[str] = []
+    for part in message.walk():
+        if part.get_content_disposition() == "attachment":
+            continue
+        if part.get_content_type() not in {"text/plain", "text/html"}:
+            continue
+        content = part.get_content()
+        if isinstance(content, str):
+            texts.append(content)
+    joined = html.unescape("\n".join(texts))
+    urls = re.findall(r"https?://[^\s\"'<>]+", joined)
+    out: list[str] = []
+    seen: set[str] = set()
+    for url in urls:
+        clean = url.rstrip(").,;")
+        if "downloadfilefromemail" not in clean:
+            continue
+        if clean in seen:
+            continue
+        seen.add(clean)
+        out.append(clean)
+    return out
+
+
+def _filename_from_content_disposition(content_disposition: str) -> str | None:
+    if not content_disposition:
+        return None
+
+    ext_match = re.search(r"filename\*\s*=\s*([^;]+)", content_disposition, flags=re.IGNORECASE)
+    if ext_match:
+        value = ext_match.group(1).strip().strip('"')
+        if "''" in value:
+            _, encoded = value.split("''", 1)
+        else:
+            encoded = value
+        decoded = unquote(encoded)
+        if decoded:
+            return decoded
+
+    basic_match = re.search(r'filename\s*=\s*"([^"]+)"', content_disposition, flags=re.IGNORECASE)
+    if basic_match:
+        decoded = unquote(basic_match.group(1).strip())
+        if decoded:
+            return decoded
+    return None

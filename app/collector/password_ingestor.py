@@ -6,22 +6,46 @@ from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
 
-SUBJECT_PATTERN = re.compile(r"^PWD\|(alipay|wechat)\|(.+)$", re.IGNORECASE)
+SUBJECT_PATTERN = re.compile(r"^PWD\|([^|]+)(?:\|(.+))?$", re.IGNORECASE)
+
+PLATFORM_ALIASES = {
+    "alipay": "alipay",
+    "支付宝": "alipay",
+    "wechat": "wechat",
+    "微信": "wechat",
+    "微信支付": "wechat",
+    "cmb": "cmb",
+    "招商": "cmb",
+    "招商银行": "cmb",
+}
 
 
 @dataclass
 class PasswordPayload:
     platform: str
-    batch_id: str
+    batch_id: str | None
     password: str
-    file_sha256: str | None = None
 
 
-def parse_password_subject(subject: str) -> tuple[str, str] | None:
+def parse_password_subject(subject: str) -> tuple[str, str | None] | None:
     match = SUBJECT_PATTERN.match(subject.strip())
     if not match:
         return None
-    return match.group(1).lower(), match.group(2).strip()
+    raw_platform = match.group(1).strip()
+    platform = normalize_platform(raw_platform)
+    if platform is None:
+        return None
+    raw_batch = match.group(2).strip() if match.group(2) else ""
+    return platform, (raw_batch or None)
+
+
+def normalize_platform(platform_text: str) -> str | None:
+    normalized = platform_text.strip().lower()
+    if normalized in PLATFORM_ALIASES:
+        return PLATFORM_ALIASES[normalized]
+    # retry by removing spaces and punctuation for loose matching
+    normalized = re.sub(r"[\s_\\-/]+", "", normalized)
+    return PLATFORM_ALIASES.get(normalized)
 
 
 def parse_password_body(body: str) -> dict[str, str]:
@@ -50,5 +74,4 @@ def ingest_password_email(subject: str, body: str) -> PasswordPayload | None:
         platform=platform,
         batch_id=batch_id,
         password=password,
-        file_sha256=fields.get("file_sha256"),
     )

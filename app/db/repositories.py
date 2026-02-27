@@ -37,7 +37,7 @@ class PasswordEntryRow:
     id: str
     email_id: str
     platform: str
-    batch_id: str
+    batch_id: str | None
     file_sha256: str | None
     password_ciphertext: str
     match_status: str
@@ -95,8 +95,7 @@ class AttachmentDecryptTarget:
 class PasswordCandidate:
     id: str
     platform: str
-    batch_id: str
-    file_sha256: str | None
+    batch_id: str | None
     password_ciphertext: str
     created_at: str
 
@@ -288,54 +287,23 @@ def fetch_pending_attachments(conn: sqlite3.Connection, limit: int | None = None
 def fetch_password_candidates(
     conn: sqlite3.Connection,
     platform: str | None,
-    file_sha256: str | None,
-    batch_id: str | None,
+    attachment_created_at: str | None,
 ) -> list[PasswordCandidate]:
     if platform is None:
         return []
 
-    candidates: list[sqlite3.Row] = []
-    if file_sha256:
-        rows = conn.execute(
-            """
-            SELECT id, platform, batch_id, file_sha256, password_ciphertext, created_at
-            FROM password_entries
-            WHERE match_status = 'unused' AND platform = ? AND file_sha256 = ?
-            ORDER BY created_at DESC
-            """,
-            (platform, file_sha256),
-        ).fetchall()
-        candidates.extend(rows)
-
-    if batch_id:
-        rows = conn.execute(
-            """
-            SELECT id, platform, batch_id, file_sha256, password_ciphertext, created_at
-            FROM password_entries
-            WHERE match_status = 'unused' AND platform = ? AND batch_id = ?
-            ORDER BY created_at DESC
-            """,
-            (platform, batch_id),
-        ).fetchall()
-        candidates.extend(rows)
-
+    anchor = attachment_created_at or datetime.now(tz=UTC).isoformat()
     rows = conn.execute(
         """
-        SELECT id, platform, batch_id, file_sha256, password_ciphertext, created_at
+        SELECT id, platform, batch_id, password_ciphertext, created_at
         FROM password_entries
         WHERE match_status = 'unused' AND platform = ?
-        ORDER BY created_at DESC
-        LIMIT 20
+        ORDER BY ABS(julianday(created_at) - julianday(?)) ASC, created_at DESC
+        LIMIT 50
         """,
-        (platform,),
+        (platform, anchor),
     ).fetchall()
-    candidates.extend(rows)
-
-    dedup: dict[str, PasswordCandidate] = {}
-    for row in candidates:
-        d = dict(row)
-        dedup[d["id"]] = PasswordCandidate(**d)
-    return list(dedup.values())
+    return [PasswordCandidate(**dict(row)) for row in rows]
 
 
 def mark_attachment_decrypt_status(conn: sqlite3.Connection, attachment_id: str, status: str) -> None:

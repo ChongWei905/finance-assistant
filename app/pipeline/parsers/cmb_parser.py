@@ -5,13 +5,14 @@ import io
 import re
 from pathlib import Path
 
+from pypdf import PdfReader
+
 
 def parse_cmb_statement(file_path: Path) -> list[dict]:
-    """
-    Current CMB parser focuses on text/CSV exports.
-    PDF parsing is intentionally deferred until we have stable templates.
-    """
-    if file_path.suffix.lower() not in {".csv", ".txt"}:
+    suffix = file_path.suffix.lower()
+    if suffix == ".pdf":
+        return _parse_pdf(file_path)
+    if suffix not in {".csv", ".txt"}:
         return []
 
     rows = _iter_csv_or_tsv_rows(file_path)
@@ -36,6 +37,52 @@ def parse_cmb_statement(file_path: Path) -> list[dict]:
                 "amount": amount,
                 "merchant": merchant,
                 "item_desc": item_desc,
+                "category": None,
+            }
+        )
+    return records
+
+
+def _parse_pdf(file_path: Path) -> list[dict]:
+    reader = PdfReader(str(file_path))
+    records: list[dict] = []
+    for page in reader.pages:
+        text = page.extract_text() or ""
+        records.extend(_parse_pdf_text(text))
+    return records
+
+
+def _parse_pdf_text(text: str) -> list[dict]:
+    pattern = re.compile(
+        r"^(\d{4}-\d{2}-\d{2})\s+([A-Z]{3})\s+([-\d,]+\.\d{2})\s+([-\d,]+\.\d{2})\s+(.+)$"
+    )
+    records: list[dict] = []
+    for raw_line in text.splitlines():
+        line = " ".join(raw_line.split())
+        if not line:
+            continue
+        match = pattern.match(line)
+        if not match:
+            continue
+
+        occurred_at = match.group(1)
+        amount = _parse_amount(match.group(3))
+        if amount is None:
+            continue
+
+        details = match.group(5).strip()
+        if details in {"记账日期 货币 交易金额 联机余额 交易摘要 对手信息", "Date Currency Transaction"}:
+            continue
+        if details in {"Amount Balance Transaction Type Counter Party"}:
+            continue
+
+        records.append(
+            {
+                "external_id": None,
+                "occurred_at": occurred_at,
+                "amount": amount,
+                "merchant": details,
+                "item_desc": details,
                 "category": None,
             }
         )

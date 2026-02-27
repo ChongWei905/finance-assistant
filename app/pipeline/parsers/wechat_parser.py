@@ -5,6 +5,8 @@ import io
 import re
 from pathlib import Path
 
+from openpyxl import load_workbook
+
 
 def parse_wechat_statement(file_path: Path) -> list[dict]:
     rows = _iter_rows(file_path)
@@ -33,6 +35,9 @@ def parse_wechat_statement(file_path: Path) -> list[dict]:
 
 
 def _iter_rows(file_path: Path) -> list[dict[str, str]]:
+    if file_path.suffix.lower() in {".xlsx", ".xlsm"}:
+        return _iter_xlsx_rows(file_path)
+
     text = _read_text(file_path)
     lines = text.splitlines()
     header_idx = 0
@@ -47,6 +52,38 @@ def _iter_rows(file_path: Path) -> list[dict[str, str]]:
         for row in reader
         if row
     ]
+
+
+def _iter_xlsx_rows(file_path: Path) -> list[dict[str, str]]:
+    wb = load_workbook(file_path, data_only=True, read_only=True)
+    try:
+        for sheet_name in wb.sheetnames:
+            ws = wb[sheet_name]
+            header: list[str] | None = None
+            out: list[dict[str, str]] = []
+            for row in ws.iter_rows(values_only=True):
+                values = ["" if cell is None else str(cell).strip() for cell in row]
+                if not any(values):
+                    continue
+                if header is None:
+                    joined = ",".join(values)
+                    if "交易时间" in joined and ("交易单号" in joined or "金额" in joined):
+                        header = values
+                    continue
+                width = min(len(header), len(values))
+                mapped: dict[str, str] = {}
+                for i in range(width):
+                    key = header[i].strip()
+                    if not key:
+                        continue
+                    mapped[key] = values[i].strip()
+                if mapped:
+                    out.append(mapped)
+            if out:
+                return out
+        return []
+    finally:
+        wb.close()
 
 
 def _read_text(file_path: Path) -> str:

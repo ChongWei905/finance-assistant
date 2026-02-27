@@ -1,22 +1,30 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.db.repositories import fetch_decrypted_attachments, insert_transaction
-from app.db.repositories import TransactionRow
+from app.db.repositories import (
+    TransactionRow,
+    fetch_decrypted_attachments,
+    insert_transaction,
+    mark_attachment_parsed,
+)
 from app.pipeline.normalizer import normalize_record
 from app.pipeline.parsers.alipay_parser import parse_alipay_statement
 from app.pipeline.parsers.cmb_parser import parse_cmb_statement
 from app.pipeline.parsers.meituan_parser import parse_meituan_statement
 from app.pipeline.parsers.wechat_parser import parse_wechat_statement
 
+logger = logging.getLogger(__name__)
+
 
 @dataclass
 class ParseStats:
     scanned_attachments: int = 0
+    failed_attachments: int = 0
     parsed_records: int = 0
     inserted_records: int = 0
     skipped_duplicates: int = 0
@@ -24,6 +32,7 @@ class ParseStats:
     def as_dict(self) -> dict[str, int]:
         return {
             "scanned_attachments": self.scanned_attachments,
+            "failed_attachments": self.failed_attachments,
             "parsed_records": self.parsed_records,
             "inserted_records": self.inserted_records,
             "skipped_duplicates": self.skipped_duplicates,
@@ -39,11 +48,24 @@ def parse_decrypted_attachments(conn, extract_root: Path, limit: int | None = No
         platform = row["platform"]
         attachment_dir = extract_root / attachment_id
         if not attachment_dir.exists():
+            mark_attachment_parsed(conn, attachment_id, success=False, error_code="EXTRACT_DIR_MISSING")
+            stats.failed_attachments += 1
             continue
 
         files = [p for p in attachment_dir.rglob("*") if p.is_file()]
+        if not files:
+            mark_attachment_parsed(conn, attachment_id, success=False, error_code="NO_EXTRACTED_FILES")
+            stats.failed_attachments += 1
+            continue
+
+        parse_failed = False
         for file_path in files:
-            parsed = _parse_by_platform(platform=platform, file_path=file_path)
+            try:
+                parsed = _parse_by_platform(platform=platform, file_path=file_path)
+            except Exception:  # noqa: BLE001
+                logger.exception("parse failed for attachment_id=%s file=%s", attachment_id, file_path)
+                parse_failed = True
+                break
             stats.parsed_records += len(parsed)
             for payload in parsed:
                 normalized = normalize_record(platform=platform or "unknown", payload=payload)
@@ -68,6 +90,12 @@ def parse_decrypted_attachments(conn, extract_root: Path, limit: int | None = No
                 else:
                     stats.skipped_duplicates += 1
 
+        if parse_failed:
+            mark_attachment_parsed(conn, attachment_id, success=False, error_code="PARSE_EXCEPTION")
+            stats.failed_attachments += 1
+        else:
+            mark_attachment_parsed(conn, attachment_id, success=True)
+
     conn.commit()
     return stats
 
@@ -81,5 +109,4 @@ def _parse_by_platform(platform: str | None, file_path: Path) -> list[dict]:
         return parse_cmb_statement(file_path)
     if platform == "meituan":
         return parse_meituan_statement(file_path)
-    return []
-
+    raise ValueError(f"unsupported platform for parser: {platform}")

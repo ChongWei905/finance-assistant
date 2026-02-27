@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 
 from app.collector.email_collector import EmailCollector
@@ -11,6 +12,7 @@ from app.logging_config import setup_logging
 from app.pipeline.decryptor import decrypt_pending_attachments
 from app.pipeline.merger import rebuild_canonical
 from app.pipeline.parser_runner import parse_decrypted_attachments
+from app.runtime.mail_worker import MailWorker, run_incremental_collect_once
 from app.security.crypto import generate_master_key
 from app.settings import settings
 
@@ -37,6 +39,31 @@ def cmd_collect_emails(search_criteria: str, max_messages: int | None) -> None:
     stats = collector.collect(search_criteria=search_criteria, max_messages=max_messages)
     conn.close()
     print(stats.as_dict())
+
+
+def cmd_collect_emails_incremental(max_messages: int | None) -> None:
+    stats, last_uid, new_last_uid = run_incremental_collect_once(
+        settings=settings,
+        max_messages=max_messages,
+    )
+    print(
+        {
+            "stats": stats.as_dict(),
+            "cursor": {"last_uid": last_uid, "new_last_uid": new_last_uid},
+        }
+    )
+
+
+async def _run_mail_worker_async(once: bool) -> None:
+    worker = MailWorker(settings=settings)
+    if once:
+        await worker.run_once()
+    else:
+        await worker.run_forever()
+
+
+def cmd_run_mail_worker(once: bool) -> None:
+    asyncio.run(_run_mail_worker_async(once=once))
 
 
 def cmd_gen_crypto_key() -> None:
@@ -87,6 +114,13 @@ def build_parser() -> argparse.ArgumentParser:
     collect_parser = sub.add_parser("collect-emails", help="Collect emails and persist metadata/attachments")
     collect_parser.add_argument("--criteria", default="ALL", help="IMAP search criteria. e.g. ALL, UNSEEN")
     collect_parser.add_argument("--max-messages", type=int, default=None, help="Process only last N matching emails")
+    collect_incremental_parser = sub.add_parser(
+        "collect-emails-incremental",
+        help="Collect only emails newer than stored IMAP UID cursor",
+    )
+    collect_incremental_parser.add_argument("--max-messages", type=int, default=None, help="Process only last N new emails")
+    worker_parser = sub.add_parser("run-mail-worker", help="Run async near-real-time IMAP polling worker")
+    worker_parser.add_argument("--once", action="store_true", help="Run one poll cycle and exit")
     sub.add_parser("gen-crypto-key", help="Generate a base64 CRYPTO_MASTER_KEY")
     decrypt_parser = sub.add_parser("decrypt-attachments", help="Decrypt pending statement archives")
     decrypt_parser.add_argument("--limit", type=int, default=None, help="Decrypt only first N pending archives")
@@ -109,6 +143,10 @@ def main() -> None:
             cmd_run_scheduler()
         elif args.command == "collect-emails":
             cmd_collect_emails(search_criteria=args.criteria, max_messages=args.max_messages)
+        elif args.command == "collect-emails-incremental":
+            cmd_collect_emails_incremental(max_messages=args.max_messages)
+        elif args.command == "run-mail-worker":
+            cmd_run_mail_worker(once=args.once)
         elif args.command == "gen-crypto-key":
             cmd_gen_crypto_key()
         elif args.command == "decrypt-attachments":

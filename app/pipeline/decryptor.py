@@ -8,7 +8,8 @@ from pathlib import Path
 from app.db.repositories import (
     fetch_password_candidates,
     fetch_pending_attachments,
-    mark_attachment_decrypt_status,
+    mark_attachment_decrypt_attempt,
+    mark_attachment_waiting_password,
     mark_password_matched,
 )
 from app.security.crypto import decrypt_secret
@@ -43,7 +44,7 @@ def decrypt_pending_attachments(conn, extract_root: Path, master_key: str, limit
         stats.scanned += 1
         archive_path = Path(target.file_path)
         if not archive_path.exists():
-            mark_attachment_decrypt_status(conn, target.id, "failed")
+            mark_attachment_decrypt_attempt(conn, target.id, success=False, error_code="FILE_NOT_FOUND")
             stats.failed += 1
             continue
 
@@ -53,6 +54,7 @@ def decrypt_pending_attachments(conn, extract_root: Path, master_key: str, limit
             attachment_created_at=target.created_at,
         )
         if not candidates:
+            mark_attachment_waiting_password(conn, target.id)
             stats.no_password += 1
             continue
 
@@ -62,7 +64,7 @@ def decrypt_pending_attachments(conn, extract_root: Path, master_key: str, limit
             try:
                 password = decrypt_secret(candidate.password_ciphertext, master_key)
                 if try_decrypt_archive(archive_path, password, target_extract_dir):
-                    mark_attachment_decrypt_status(conn, target.id, "success")
+                    mark_attachment_decrypt_attempt(conn, target.id, success=True, error_code="")
                     mark_password_matched(conn, candidate.id)
                     stats.success += 1
                     decrypted = True
@@ -71,7 +73,7 @@ def decrypt_pending_attachments(conn, extract_root: Path, master_key: str, limit
                 logger.exception("decrypt attempt failed for attachment_id=%s", target.id)
 
         if not decrypted:
-            mark_attachment_decrypt_status(conn, target.id, "failed")
+            mark_attachment_decrypt_attempt(conn, target.id, success=False, error_code="BAD_PASSWORD")
             stats.failed += 1
 
     conn.commit()

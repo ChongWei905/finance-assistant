@@ -4,27 +4,26 @@ import logging
 
 from apscheduler.schedulers.blocking import BlockingScheduler
 
-from app.collector.email_collector import EmailCollector
-from app.db.connection import get_connection
-from app.db.repositories import insert_job_run
-from app.db.schema import create_tables
-from app.pipeline.decryptor import decrypt_pending_attachments
-from app.pipeline.merger import rebuild_canonical
-from app.pipeline.parser_runner import parse_decrypted_attachments
+from app.runtime.mail_worker import run_incremental_collect_once, run_processing_pipeline_once
 from app.settings import settings
 
 logger = logging.getLogger(__name__)
 
 
 def collect_emails_light_job() -> None:
-    conn = get_connection(settings.db_path)
     try:
-        create_tables(conn)
-        collector = EmailCollector(settings=settings, conn=conn)
-        stats = collector.collect(search_criteria="UNSEEN")
-        logger.info("collect_emails_light finished: %s", stats.as_dict())
-    finally:
-        conn.close()
+        stats, last_uid, new_last_uid = run_incremental_collect_once(
+            settings=settings,
+            max_messages=settings.mail_max_messages_per_poll,
+        )
+        logger.info(
+            "collect_emails_light finished: stats=%s last_uid=%s new_last_uid=%s",
+            stats.as_dict(),
+            last_uid,
+            new_last_uid,
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("collect_emails_light failed")
 
 
 def noop_job(name: str) -> None:
@@ -32,29 +31,24 @@ def noop_job(name: str) -> None:
 
 
 def weekly_parse_pipeline_job() -> None:
-    conn = get_connection(settings.db_path)
     try:
-        create_tables(conn)
-        collector = EmailCollector(settings=settings, conn=conn)
-        collect_stats = collector.collect(search_criteria="ALL")
-        decrypt_stats = decrypt_pending_attachments(
-            conn=conn,
-            extract_root=settings.extract_dir,
-            master_key=settings.crypto_master_key,
+        collect_stats, last_uid, new_last_uid = run_incremental_collect_once(
+            settings=settings,
+            max_messages=None,
         )
-        parse_stats = parse_decrypted_attachments(conn=conn, extract_root=settings.extract_dir)
-        merge_stats = rebuild_canonical(conn=conn, window_minutes=30)
+        pipeline_summary = run_processing_pipeline_once(
+            settings=settings,
+            merge_window_minutes=30,
+            job_name="weekly_parse_pipeline",
+        )
         summary = {
             "collect": collect_stats.as_dict(),
-            "decrypt": decrypt_stats.as_dict(),
-            "parse": parse_stats.as_dict(),
-            "merge": merge_stats.as_dict(),
+            "cursor": {"last_uid": last_uid, "new_last_uid": new_last_uid},
+            **pipeline_summary,
         }
-        insert_job_run(conn, job_name="weekly_parse_pipeline", status="success", summary=str(summary))
-        conn.commit()
         logger.info("weekly_parse_pipeline finished: %s", summary)
-    finally:
-        conn.close()
+    except Exception:  # noqa: BLE001
+        logger.exception("weekly_parse_pipeline failed")
 
 
 def build_scheduler() -> BlockingScheduler:

@@ -23,6 +23,12 @@ CREATE TABLE IF NOT EXISTS attachments (
   file_sha256 TEXT,
   encrypted INTEGER DEFAULT 0,
   decrypt_status TEXT CHECK(decrypt_status IN ('pending', 'success', 'failed', 'manual_required')) DEFAULT 'pending',
+  decrypt_attempts INTEGER DEFAULT 0,
+  last_decrypt_at DATETIME,
+  last_error_code TEXT,
+  waiting_password INTEGER DEFAULT 0,
+  parse_status TEXT DEFAULT 'pending',
+  parsed_at DATETIME,
   batch_id TEXT,
   occurred_week TEXT,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -85,6 +91,12 @@ CREATE TABLE IF NOT EXISTS canonical_transactions (
   FOREIGN KEY(primary_transaction_id) REFERENCES transactions(id)
 );
 
+CREATE TABLE IF NOT EXISTS sync_state (
+  key TEXT PRIMARY KEY,
+  value TEXT,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS job_runs (
   id TEXT PRIMARY KEY,
   job_name TEXT,
@@ -105,4 +117,22 @@ CREATE INDEX IF NOT EXISTS idx_canonical_primary ON canonical_transactions(prima
 
 def create_tables(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA_SQL)
+    _ensure_column(conn, "attachments", "decrypt_attempts", "INTEGER DEFAULT 0")
+    _ensure_column(conn, "attachments", "last_decrypt_at", "DATETIME")
+    _ensure_column(conn, "attachments", "last_error_code", "TEXT")
+    _ensure_column(conn, "attachments", "waiting_password", "INTEGER DEFAULT 0")
+    _ensure_column(conn, "attachments", "parse_status", "TEXT DEFAULT 'pending'")
+    _ensure_column(conn, "attachments", "parsed_at", "DATETIME")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_attachments_decrypt_pending ON attachments(decrypt_status, waiting_password, encrypted)"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_attachments_parse_status ON attachments(parse_status)")
     conn.commit()
+
+
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
+    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+    existing = {r[1] for r in rows}
+    if column in existing:
+        return
+    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")

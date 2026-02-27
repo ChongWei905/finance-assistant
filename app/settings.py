@@ -19,6 +19,21 @@ def _env_int(key: str, default: int) -> int:
         return default
 
 
+def _env_optional_int(key: str, default: int | None) -> int | None:
+    value = os.getenv(key)
+    if value is None:
+        return default
+    if value.strip() == "":
+        return default
+    try:
+        parsed = int(value)
+    except ValueError:
+        return default
+    if parsed <= 0:
+        return None
+    return parsed
+
+
 @dataclass(frozen=True)
 class Settings:
     app_tz: str = os.getenv("APP_TZ", "Asia/Shanghai")
@@ -47,6 +62,8 @@ class Settings:
     crypto_master_key: str = os.getenv("CRYPTO_MASTER_KEY", "")
     password_retention_days: int = _env_int("PASSWORD_RETENTION_DAYS", 30)
     attachment_retention_days: int = _env_int("ATTACHMENT_RETENTION_DAYS", 90)
+    mail_poll_interval_seconds: int = _env_int("MAIL_POLL_INTERVAL_SECONDS", 30)
+    mail_max_messages_per_poll: int | None = _env_optional_int("MAIL_MAX_MESSAGES_PER_POLL", 200)
 
 
 settings = Settings()

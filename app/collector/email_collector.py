@@ -26,6 +26,7 @@ from app.db.repositories import (
     insert_attachment,
     insert_email,
     insert_password_entry,
+    requeue_waiting_attachments,
 )
 from app.security.crypto import encrypt_secret
 from app.settings import Settings
@@ -90,15 +91,61 @@ class EmailCollector:
 
         return stats
 
+    def collect_incremental(self, last_uid: int | None, max_messages: int | None = None) -> tuple[CollectStats, int | None]:
+        self._validate_imap_settings()
+        self.settings.attachment_dir.mkdir(parents=True, exist_ok=True)
+        self.raw_email_dir.mkdir(parents=True, exist_ok=True)
+
+        stats = CollectStats()
+        new_last_uid = last_uid
+        with imaplib.IMAP4_SSL(self.settings.imap_host, self.settings.imap_port) as client:
+            client.login(self.settings.imap_user, self.settings.imap_pass)
+            self._send_imap_id_if_supported(client)
+            status, _ = client.select(self.settings.imap_folder)
+            if status != "OK":
+                raise RuntimeError(f"Unable to select IMAP folder: {self.settings.imap_folder}")
+
+            start_uid = (last_uid + 1) if last_uid is not None else 1
+            status, data = client.uid("search", None, f"{start_uid}:*")
+            if status != "OK":
+                raise RuntimeError(f"IMAP UID search failed from uid={start_uid}")
+            raw_list = data[0].split() if data and data[0] else []
+            uid_list = [int(x) for x in raw_list if x]
+            if max_messages is not None:
+                uid_list = uid_list[-max_messages:]
+
+            for uid in uid_list:
+                stats.fetched += 1
+                try:
+                    self._collect_one_uid(client, uid, stats)
+                    if new_last_uid is None or uid > new_last_uid:
+                        new_last_uid = uid
+                except Exception:  # noqa: BLE001
+                    stats.failed += 1
+                    logger.exception("failed to collect email uid=%s", uid)
+                    self.conn.rollback()
+
+        return stats, new_last_uid
+
     def _collect_one(self, client: imaplib.IMAP4_SSL, message_num: bytes, stats: CollectStats) -> None:
         status, msg_data = client.fetch(message_num, "(RFC822)")
         if status != "OK" or not msg_data:
             raise RuntimeError(f"failed to fetch message {message_num!r}")
-
         raw_email = self._extract_raw_email(msg_data)
         if raw_email is None:
             raise RuntimeError(f"empty email payload for message {message_num!r}")
+        self._collect_from_raw(raw_email=raw_email, stats=stats)
 
+    def _collect_one_uid(self, client: imaplib.IMAP4_SSL, uid: int, stats: CollectStats) -> None:
+        status, msg_data = client.uid("fetch", str(uid), "(RFC822)")
+        if status != "OK" or not msg_data:
+            raise RuntimeError(f"failed to fetch message uid={uid}")
+        raw_email = self._extract_raw_email(msg_data)
+        if raw_email is None:
+            raise RuntimeError(f"empty email payload for uid={uid}")
+        self._collect_from_raw(raw_email=raw_email, stats=stats)
+
+    def _collect_from_raw(self, raw_email: bytes, stats: CollectStats) -> None:
         message = BytesParser(policy=policy.default).parsebytes(raw_email)
         message_id = (message.get("Message-ID") or "").strip()
         if not message_id:
@@ -286,6 +333,9 @@ class EmailCollector:
                 expires_at=expires_at.isoformat(),
             ),
         )
+        requeued = requeue_waiting_attachments(self.conn, payload.platform)
+        if requeued > 0:
+            logger.info("requeued waiting attachments after password email: platform=%s count=%s", payload.platform, requeued)
         return True
 
 

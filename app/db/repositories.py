@@ -89,6 +89,8 @@ class AttachmentDecryptTarget:
     file_sha256: str | None
     batch_id: str | None
     created_at: str
+    decrypt_attempts: int | None = None
+    waiting_password: int | None = None
 
 
 @dataclass
@@ -157,6 +159,21 @@ def insert_password_entry(conn: sqlite3.Connection, row: PasswordEntryRow) -> No
             row.expires_at,
         ),
     )
+
+
+def requeue_waiting_attachments(conn: sqlite3.Connection, platform: str) -> int:
+    cursor = conn.execute(
+        """
+        UPDATE attachments
+        SET decrypt_status = 'pending', waiting_password = 0
+        WHERE encrypted = 1
+          AND COALESCE(waiting_password, 0) = 1
+          AND COALESCE(platform, '') = ?
+          AND decrypt_status IN ('pending', 'failed')
+        """,
+        (platform,),
+    )
+    return int(cursor.rowcount)
 
 
 def insert_transaction(conn: sqlite3.Connection, row: TransactionRow) -> bool:
@@ -271,9 +288,11 @@ def insert_job_run(conn: sqlite3.Connection, job_name: str, status: str, summary
 
 def fetch_pending_attachments(conn: sqlite3.Connection, limit: int | None = None) -> list[AttachmentDecryptTarget]:
     sql = """
-        SELECT id, platform, file_path, file_name, file_sha256, batch_id, created_at
+        SELECT id, platform, file_path, file_name, file_sha256, batch_id, created_at, decrypt_attempts, waiting_password
         FROM attachments
-        WHERE encrypted = 1 AND decrypt_status IN ('pending', 'failed')
+        WHERE encrypted = 1
+          AND decrypt_status IN ('pending', 'failed')
+          AND COALESCE(waiting_password, 0) = 0
         ORDER BY created_at ASC
     """
     params: tuple = ()
@@ -308,8 +327,13 @@ def fetch_password_candidates(
 
 def mark_attachment_decrypt_status(conn: sqlite3.Connection, attachment_id: str, status: str) -> None:
     conn.execute(
-        "UPDATE attachments SET decrypt_status = ? WHERE id = ?",
-        (status, attachment_id),
+        """
+        UPDATE attachments
+        SET decrypt_status = ?,
+            waiting_password = CASE WHEN ? = 'success' THEN 0 ELSE waiting_password END
+        WHERE id = ?
+        """,
+        (status, status, attachment_id),
     )
 
 
@@ -320,11 +344,61 @@ def mark_password_matched(conn: sqlite3.Connection, password_entry_id: str) -> N
     )
 
 
+def mark_attachment_waiting_password(conn: sqlite3.Connection, attachment_id: str) -> None:
+    conn.execute(
+        """
+        UPDATE attachments
+        SET waiting_password = 1,
+            decrypt_status = 'pending',
+            last_error_code = 'NO_PASSWORD',
+            last_decrypt_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+        """,
+        (attachment_id,),
+    )
+
+
+def mark_attachment_decrypt_attempt(conn: sqlite3.Connection, attachment_id: str, success: bool, error_code: str) -> None:
+    if success:
+        conn.execute(
+            """
+            UPDATE attachments
+            SET decrypt_status = 'success',
+                waiting_password = 0,
+                decrypt_attempts = COALESCE(decrypt_attempts, 0) + 1,
+                last_decrypt_at = CURRENT_TIMESTAMP,
+                last_error_code = NULL
+            WHERE id = ?
+            """,
+            (attachment_id,),
+        )
+    else:
+        wait_for_password = 1 if error_code in {"BAD_PASSWORD", "NO_PASSWORD"} else 0
+        force_manual = 1 if error_code in {"FILE_NOT_FOUND", "UNSUPPORTED_ARCHIVE"} else 0
+        conn.execute(
+            """
+            UPDATE attachments
+            SET decrypt_status = CASE
+                WHEN ? = 1 THEN 'manual_required'
+                WHEN COALESCE(decrypt_attempts, 0) + 1 >= 3 THEN 'manual_required'
+                ELSE 'failed'
+            END,
+                waiting_password = ?,
+                decrypt_attempts = COALESCE(decrypt_attempts, 0) + 1,
+                last_decrypt_at = CURRENT_TIMESTAMP,
+                last_error_code = ?
+            WHERE id = ?
+            """,
+            (force_manual, wait_for_password, error_code, attachment_id),
+        )
+
+
 def fetch_decrypted_attachments(conn: sqlite3.Connection, limit: int | None = None) -> list[sqlite3.Row]:
     sql = """
       SELECT id, platform, file_path, file_name, created_at
       FROM attachments
       WHERE decrypt_status = 'success'
+        AND COALESCE(parse_status, 'pending') = 'pending'
       ORDER BY created_at ASC
     """
     params: tuple = ()
@@ -332,3 +406,48 @@ def fetch_decrypted_attachments(conn: sqlite3.Connection, limit: int | None = No
         sql += " LIMIT ?"
         params = (limit,)
     return conn.execute(sql, params).fetchall()
+
+
+def mark_attachment_parsed(conn: sqlite3.Connection, attachment_id: str, success: bool, error_code: str | None = None) -> None:
+    conn.execute(
+        """
+        UPDATE attachments
+        SET parse_status = ?,
+            parsed_at = CURRENT_TIMESTAMP,
+            last_error_code = CASE
+                WHEN ? = 1 THEN NULL
+                WHEN ? IS NULL THEN last_error_code
+                ELSE ?
+            END
+        WHERE id = ?
+        """,
+        ("success" if success else "failed", 1 if success else 0, error_code, error_code, attachment_id),
+    )
+
+
+def get_sync_state(conn: sqlite3.Connection, key: str) -> str | None:
+    row = conn.execute("SELECT value FROM sync_state WHERE key = ?", (key,)).fetchone()
+    return str(row["value"]) if row is not None and row["value"] is not None else None
+
+
+def set_sync_state(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute(
+        """
+        INSERT INTO sync_state(key, value, updated_at)
+        VALUES (?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(key) DO UPDATE SET
+            value = excluded.value,
+            updated_at = CURRENT_TIMESTAMP
+        """,
+        (key, value),
+    )
+
+
+def get_sync_state_int(conn: sqlite3.Connection, key: str) -> int | None:
+    value = get_sync_state(conn, key)
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return None

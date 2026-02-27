@@ -59,6 +59,32 @@ CREATE TABLE IF NOT EXISTS transactions (
   UNIQUE(platform, external_id)
 );
 
+CREATE TABLE IF NOT EXISTS transaction_links (
+  id TEXT PRIMARY KEY,
+  primary_transaction_id TEXT NOT NULL,
+  secondary_transaction_id TEXT NOT NULL,
+  link_type TEXT CHECK(link_type IN ('duplicate', 'enrichment')) NOT NULL,
+  confidence NUMERIC NOT NULL,
+  match_basis TEXT,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(primary_transaction_id) REFERENCES transactions(id),
+  FOREIGN KEY(secondary_transaction_id) REFERENCES transactions(id)
+);
+
+CREATE TABLE IF NOT EXISTS canonical_transactions (
+  id TEXT PRIMARY KEY,
+  primary_transaction_id TEXT NOT NULL,
+  amount NUMERIC,
+  occurred_at DATETIME,
+  merchant TEXT,
+  item_desc TEXT,
+  category TEXT,
+  source_summary TEXT,
+  merge_confidence NUMERIC,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(primary_transaction_id) REFERENCES transactions(id)
+);
+
 CREATE TABLE IF NOT EXISTS job_runs (
   id TEXT PRIMARY KEY,
   job_name TEXT,
@@ -71,6 +97,9 @@ CREATE TABLE IF NOT EXISTS job_runs (
 CREATE INDEX IF NOT EXISTS idx_txn_fallback ON transactions(platform, occurred_at, amount, merchant);
 CREATE INDEX IF NOT EXISTS idx_attachment_sha256 ON attachments(file_sha256);
 CREATE INDEX IF NOT EXISTS idx_password_sha256 ON password_entries(file_sha256);
+CREATE INDEX IF NOT EXISTS idx_txn_platform_time ON transactions(platform, occurred_at);
+CREATE INDEX IF NOT EXISTS idx_link_primary ON transaction_links(primary_transaction_id);
+CREATE INDEX IF NOT EXISTS idx_canonical_primary ON canonical_transactions(primary_transaction_id);
 """
 
 

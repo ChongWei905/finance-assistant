@@ -283,6 +283,8 @@ def _infer_platform(subject: str, file_name: str) -> str | None:
         return "alipay"
     if "wechat" in text or "微信" in text:
         return "wechat"
+    if "cmb" in text or "招商银行" in text or "招商" in text:
+        return "cmb"
     if "meituan" in text or "美团" in text:
         return "meituan"
     return None

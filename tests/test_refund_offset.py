@@ -112,6 +112,50 @@ class RefundOffsetTests(unittest.TestCase):
         offset_count = self.conn.execute("SELECT COUNT(1) FROM source_refund_offsets").fetchone()[0]
         self.assertEqual(int(offset_count), 0)
 
+    def test_cmb_credit_nested_section_refund_should_be_offset(self) -> None:
+        attachment_id = self._create_attachment(platform="cmb_cc")
+
+        insert_source_transaction(
+            self.conn,
+            SourceTransactionRow(
+                id=str(uuid.uuid4()),
+                platform="cmb_cc",
+                external_id="cmbcc_pay_1",
+                occurred_at="2026-02-01",
+                amount=-220.98,
+                merchant="支付宝-中日友好医院",
+                item_desc="支付宝-中日友好医院",
+                category=None,
+                source_attachment_id=attachment_id,
+                raw_payload='{"raw_payload":{"section":"消费","source":"cmb_credit_pdf"}}',
+            ),
+        )
+        insert_source_transaction(
+            self.conn,
+            SourceTransactionRow(
+                id=str(uuid.uuid4()),
+                platform="cmb_cc",
+                external_id="cmbcc_refund_1",
+                occurred_at="2026-02-06",
+                amount=220.98,
+                merchant="支付宝-中日友好医院",
+                item_desc="支付宝-中日友好医院",
+                category=None,
+                source_attachment_id=attachment_id,
+                raw_payload='{"raw_payload":{"section":"退款","source":"cmb_credit_pdf"}}',
+            ),
+        )
+        self.conn.commit()
+
+        stats = reconcile_source_refunds(self.conn)
+
+        self.assertEqual(stats.pair_count, 1)
+        self.assertEqual(stats.deleted_rows, 2)
+        left_count = self.conn.execute("SELECT COUNT(1) FROM source_transactions_cmb_cc").fetchone()[0]
+        self.assertEqual(int(left_count), 0)
+        offset_count = self.conn.execute("SELECT COUNT(1) FROM source_refund_offsets").fetchone()[0]
+        self.assertEqual(int(offset_count), 1)
+
     def _create_attachment(self, platform: str) -> str:
         email_id = str(uuid.uuid4())
         attachment_id = str(uuid.uuid4())

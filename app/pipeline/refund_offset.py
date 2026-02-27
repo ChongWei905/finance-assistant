@@ -263,14 +263,22 @@ def _extract_raw_text(raw_payload: str | None) -> str:
         obj = json.loads(raw_payload)
     except Exception:  # noqa: BLE001
         return ""
-    if not isinstance(obj, dict):
-        return ""
     parts: list[str] = []
-    for key in ("交易分类", "交易类型", "当前状态", "交易状态", "section", "备注", "商品说明"):
-        val = obj.get(key)
-        if val is not None:
-            parts.append(str(val))
+    _collect_refund_related_text(obj=obj, parts=parts)
     return " ".join(parts)
+
+
+def _collect_refund_related_text(obj: object, parts: list[str]) -> None:
+    keys = {"交易分类", "交易类型", "当前状态", "交易状态", "section", "备注", "商品说明"}
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            if key in keys and value is not None:
+                parts.append(str(value))
+            _collect_refund_related_text(value, parts)
+        return
+    if isinstance(obj, list):
+        for item in obj:
+            _collect_refund_related_text(item, parts)
 
 
 def _has_refund_hint(text: str, refund_keywords: tuple[str, ...]) -> bool:

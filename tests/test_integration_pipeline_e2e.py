@@ -175,6 +175,94 @@ class IntegrationPipelineE2ERealFullTests(unittest.TestCase):
             ["id", "platform", "file_name", "decrypt_status", "parse_status", "waiting_password", "last_error_code", "file_path"],
         )
 
+        # Backward-compatible fixed filenames (same as earlier integration export contract).
+        (report_dir / "integration_pipeline_summary.json").write_text(
+            json.dumps(summary, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        self._export_legacy_canonical_review(conn=conn, out_path=report_dir / "integration_pipeline_review.csv")
+        self._export_query_csv(
+            conn,
+            report_dir / "integration_transactions.csv",
+            """
+            SELECT id, platform, external_id, occurred_at, amount, merchant, item_desc, source_attachment_id
+            FROM transactions
+            ORDER BY occurred_at ASC, created_at ASC
+            """,
+            ["id", "platform", "external_id", "occurred_at", "amount", "merchant", "item_desc", "source_attachment_id"],
+        )
+        self._export_query_csv(
+            conn,
+            report_dir / "integration_transaction_links.csv",
+            """
+            SELECT primary_transaction_id, secondary_transaction_id, link_type, confidence, match_basis
+            FROM transaction_links
+            ORDER BY created_at ASC
+            """,
+            ["primary_transaction_id", "secondary_transaction_id", "link_type", "confidence", "match_basis"],
+        )
+        self._export_query_csv(
+            conn,
+            report_dir / "integration_attachment_ingest_state.csv",
+            """
+            SELECT attachment_id, platform, decrypt_status, ingest_status, rows_created, rows_updated, error_code
+            FROM attachment_ingest_state
+            ORDER BY platform ASC, updated_at ASC
+            """,
+            ["attachment_id", "platform", "decrypt_status", "ingest_status", "rows_created", "rows_updated", "error_code"],
+        )
+
+    def _export_legacy_canonical_review(self, conn, out_path: Path) -> None:
+        rows = conn.execute(
+            """
+            SELECT id, canonical_key, primary_transaction_id, primary_platform, amount, occurred_at,
+                   merchant, item_desc, category, source_count, merge_confidence, source_summary
+            FROM canonical_transactions
+            ORDER BY occurred_at ASC, created_at ASC
+            """
+        ).fetchall()
+        with out_path.open("w", newline="", encoding="utf-8-sig") as f:
+            writer = csv.writer(f)
+            writer.writerow(
+                [
+                    "canonical_id",
+                    "canonical_key",
+                    "primary_transaction_id",
+                    "primary_platform",
+                    "amount",
+                    "occurred_at",
+                    "merchant",
+                    "item_desc",
+                    "category",
+                    "source_count",
+                    "merge_confidence",
+                    "source_platforms",
+                    "source_transaction_ids",
+                ]
+            )
+            for row in rows:
+                summary = json.loads(row["source_summary"]) if row["source_summary"] else {}
+                sources = summary.get("sources", []) if isinstance(summary, dict) else []
+                source_platforms = [str(s.get("platform")) for s in sources if isinstance(s, dict) and s.get("platform")]
+                source_tx_ids = [str(s.get("id")) for s in sources if isinstance(s, dict) and s.get("id")]
+                writer.writerow(
+                    [
+                        row["id"],
+                        row["canonical_key"],
+                        row["primary_transaction_id"],
+                        row["primary_platform"],
+                        row["amount"],
+                        row["occurred_at"],
+                        row["merchant"],
+                        row["item_desc"],
+                        row["category"],
+                        row["source_count"],
+                        row["merge_confidence"],
+                        "|".join(source_platforms),
+                        "|".join(source_tx_ids),
+                    ]
+                )
+
     def _export_query_csv(self, conn, out_path: Path, sql: str, columns: list[str]) -> None:
         rows = conn.execute(sql).fetchall()
         with out_path.open("w", newline="", encoding="utf-8-sig") as f:

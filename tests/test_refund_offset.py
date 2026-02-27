@@ -121,10 +121,10 @@ class RefundOffsetTests(unittest.TestCase):
                 id=str(uuid.uuid4()),
                 platform="cmb_cc",
                 external_id="cmbcc_pay_1",
-                occurred_at="2026-02-01",
-                amount=-220.98,
-                merchant="支付宝-中日友好医院",
-                item_desc="支付宝-中日友好医院",
+                occurred_at="2026-06-08",
+                amount=-2049.10,
+                merchant="京东支付-BOSE京东自营旗舰店",
+                item_desc="京东支付-BOSE京东自营旗舰店",
                 category=None,
                 source_attachment_id=attachment_id,
                 raw_payload='{"raw_payload":{"section":"消费","source":"cmb_credit_pdf"}}',
@@ -136,10 +136,10 @@ class RefundOffsetTests(unittest.TestCase):
                 id=str(uuid.uuid4()),
                 platform="cmb_cc",
                 external_id="cmbcc_refund_1",
-                occurred_at="2026-02-06",
-                amount=220.98,
-                merchant="支付宝-中日友好医院",
-                item_desc="支付宝-中日友好医院",
+                occurred_at="2026-06-11",
+                amount=2049.10,
+                merchant="京东支付-京东商城业务",
+                item_desc="京东支付-京东商城业务",
                 category=None,
                 source_attachment_id=attachment_id,
                 raw_payload='{"raw_payload":{"section":"退款","source":"cmb_credit_pdf"}}',
@@ -155,6 +155,149 @@ class RefundOffsetTests(unittest.TestCase):
         self.assertEqual(int(left_count), 0)
         offset_count = self.conn.execute("SELECT COUNT(1) FROM source_refund_offsets").fetchone()[0]
         self.assertEqual(int(offset_count), 1)
+
+    def test_cmb_credit_group_refunds_should_offset_one_payment(self) -> None:
+        attachment_id = self._create_attachment(platform="cmb_cc")
+
+        insert_source_transaction(
+            self.conn,
+            SourceTransactionRow(
+                id=str(uuid.uuid4()),
+                platform="cmb_cc",
+                external_id="cmbcc_pay_group_1",
+                occurred_at="2025-05-14",
+                amount=-1812.99,
+                merchant="京东支付-AOC京东自营旗舰店",
+                item_desc="京东支付-AOC京东自营旗舰店",
+                category=None,
+                source_attachment_id=attachment_id,
+                raw_payload='{"raw_payload":{"section":"消费","source":"cmb_credit_pdf"}}',
+            ),
+        )
+        insert_source_transaction(
+            self.conn,
+            SourceTransactionRow(
+                id=str(uuid.uuid4()),
+                platform="cmb_cc",
+                external_id="cmbcc_refund_group_1",
+                occurred_at="2025-05-18",
+                amount=1548.99,
+                merchant="京东支付-京东商城业务",
+                item_desc="京东支付-京东商城业务",
+                category=None,
+                source_attachment_id=attachment_id,
+                raw_payload='{"raw_payload":{"section":"退款","source":"cmb_credit_pdf"}}',
+            ),
+        )
+        insert_source_transaction(
+            self.conn,
+            SourceTransactionRow(
+                id=str(uuid.uuid4()),
+                platform="cmb_cc",
+                external_id="cmbcc_refund_group_2",
+                occurred_at="2025-05-19",
+                amount=264.0,
+                merchant="京东支付-京东商城业务",
+                item_desc="京东支付-京东商城业务",
+                category=None,
+                source_attachment_id=attachment_id,
+                raw_payload='{"raw_payload":{"section":"退款","source":"cmb_credit_pdf"}}',
+            ),
+        )
+        self.conn.commit()
+
+        stats = reconcile_source_refunds(self.conn)
+
+        self.assertEqual(stats.pair_count, 2)
+        self.assertEqual(stats.deleted_rows, 3)
+        left_count = self.conn.execute("SELECT COUNT(1) FROM source_transactions_cmb_cc").fetchone()[0]
+        self.assertEqual(int(left_count), 0)
+        offset_count = self.conn.execute("SELECT COUNT(1) FROM source_refund_offsets").fetchone()[0]
+        self.assertEqual(int(offset_count), 2)
+
+    def test_cmb_credit_fx_refund_should_match_original_amount_signature(self) -> None:
+        attachment_id = self._create_attachment(platform="cmb_cc")
+
+        insert_source_transaction(
+            self.conn,
+            SourceTransactionRow(
+                id=str(uuid.uuid4()),
+                platform="cmb_cc",
+                external_id="cmbcc_pay_fx_1",
+                occurred_at="2026-01-16",
+                amount=-595.42,
+                merchant="EXPRESS SOFTWARE",
+                item_desc="EXPRESS SOFTWARE",
+                category=None,
+                source_attachment_id=attachment_id,
+                raw_payload='{"raw_payload":{"section":"消费","original_amount":"85.22(CY)","source":"cmb_credit_pdf"}}',
+            ),
+        )
+        insert_source_transaction(
+            self.conn,
+            SourceTransactionRow(
+                id=str(uuid.uuid4()),
+                platform="cmb_cc",
+                external_id="cmbcc_refund_fx_1",
+                occurred_at="2026-01-22",
+                amount=594.91,
+                merchant="EXPRESS SOFTWARE",
+                item_desc="EXPRESS SOFTWARE",
+                category=None,
+                source_attachment_id=attachment_id,
+                raw_payload='{"raw_payload":{"section":"退款","original_amount":"-85.22(CY)","source":"cmb_credit_pdf"}}',
+            ),
+        )
+        self.conn.commit()
+
+        stats = reconcile_source_refunds(self.conn)
+
+        self.assertEqual(stats.pair_count, 1)
+        self.assertEqual(stats.deleted_rows, 2)
+        left_count = self.conn.execute("SELECT COUNT(1) FROM source_transactions_cmb_cc").fetchone()[0]
+        self.assertEqual(int(left_count), 0)
+
+    def test_cmb_credit_partial_refund_should_offset_payment(self) -> None:
+        attachment_id = self._create_attachment(platform="cmb_cc")
+
+        insert_source_transaction(
+            self.conn,
+            SourceTransactionRow(
+                id=str(uuid.uuid4()),
+                platform="cmb_cc",
+                external_id="cmbcc_pay_partial_1",
+                occurred_at="2025-05-02",
+                amount=-30.0,
+                merchant="支付宝-白夜电竞红俱店",
+                item_desc="支付宝-白夜电竞红俱店",
+                category=None,
+                source_attachment_id=attachment_id,
+                raw_payload='{"raw_payload":{"section":"消费","original_amount":"30.00(CN)","source":"cmb_credit_pdf"}}',
+            ),
+        )
+        insert_source_transaction(
+            self.conn,
+            SourceTransactionRow(
+                id=str(uuid.uuid4()),
+                platform="cmb_cc",
+                external_id="cmbcc_refund_partial_1",
+                occurred_at="2025-05-02",
+                amount=14.0,
+                merchant="支付宝-白夜电竞红俱店",
+                item_desc="支付宝-白夜电竞红俱店",
+                category=None,
+                source_attachment_id=attachment_id,
+                raw_payload='{"raw_payload":{"section":"退款","original_amount":"-14.00(CN)","source":"cmb_credit_pdf"}}',
+            ),
+        )
+        self.conn.commit()
+
+        stats = reconcile_source_refunds(self.conn)
+
+        self.assertEqual(stats.pair_count, 1)
+        self.assertEqual(stats.deleted_rows, 2)
+        left_count = self.conn.execute("SELECT COUNT(1) FROM source_transactions_cmb_cc").fetchone()[0]
+        self.assertEqual(int(left_count), 0)
 
     def _create_attachment(self, platform: str) -> str:
         email_id = str(uuid.uuid4())

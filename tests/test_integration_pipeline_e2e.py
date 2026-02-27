@@ -83,7 +83,48 @@ class IntegrationPipelineE2ERealFullTests(unittest.TestCase):
         # Refund offset audit should match parse stats.
         offset_count = conn.execute("SELECT COUNT(1) FROM source_refund_offsets").fetchone()[0]
         self.assertEqual(int(offset_count), int(parse_stats.refund_offset_pairs))
-        self.assertEqual(int(parse_stats.refund_offset_rows_deleted), int(parse_stats.refund_offset_pairs) * 2)
+        self.assertGreaterEqual(int(parse_stats.refund_offset_rows_deleted), int(parse_stats.refund_offset_pairs))
+        self.assertLessEqual(int(parse_stats.refund_offset_rows_deleted), int(parse_stats.refund_offset_pairs) * 2)
+
+        # CMB credit-card refund offset: no refund section should remain after source-level offset.
+        cmb_cc_remaining_refunds = conn.execute(
+            """
+            SELECT COUNT(1)
+            FROM source_transactions_cmb_cc
+            WHERE amount > 0
+              AND COALESCE(json_extract(raw_payload, '$.raw_payload.section'), json_extract(raw_payload, '$.section')) = '退款'
+            """
+        ).fetchone()[0]
+        self.assertEqual(int(cmb_cc_remaining_refunds), 0)
+
+        # CMB credit-card special strategies should be observable in real-source audit output.
+        cmb_cc_group_sum = conn.execute(
+            """
+            SELECT COUNT(1)
+            FROM source_refund_offsets
+            WHERE source_table = 'source_transactions_cmb_cc'
+              AND match_basis LIKE 'cmbcc_group_sum_refunds=%'
+            """
+        ).fetchone()[0]
+        cmb_cc_original_sig = conn.execute(
+            """
+            SELECT COUNT(1)
+            FROM source_refund_offsets
+            WHERE source_table = 'source_transactions_cmb_cc'
+              AND match_basis LIKE 'cmbcc_original_amount_signature=%'
+            """
+        ).fetchone()[0]
+        cmb_cc_partial = conn.execute(
+            """
+            SELECT COUNT(1)
+            FROM source_refund_offsets
+            WHERE source_table = 'source_transactions_cmb_cc'
+              AND match_basis LIKE 'cmbcc_partial_refund_ratio=%'
+            """
+        ).fetchone()[0]
+        self.assertGreater(int(cmb_cc_group_sum), 0)
+        self.assertGreater(int(cmb_cc_original_sig), 0)
+        self.assertGreater(int(cmb_cc_partial), 0)
 
         conn.close()
 

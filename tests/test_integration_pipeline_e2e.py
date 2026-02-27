@@ -65,6 +65,26 @@ class IntegrationPipelineE2ERealFullTests(unittest.TestCase):
             self.assertIn(platform, platform_map)
             self.assertGreater(platform_map[platform], 0)
 
+        # New source validation: CMB credit-card bills must be parsed and persisted.
+        cc_attachment_stats = conn.execute(
+            """
+            SELECT
+              COUNT(1) AS total,
+              SUM(CASE WHEN parse_status = 'success' THEN 1 ELSE 0 END) AS parsed_success
+            FROM attachments
+            WHERE platform = 'cmb_cc'
+            """
+        ).fetchone()
+        self.assertIsNotNone(cc_attachment_stats)
+        assert cc_attachment_stats is not None
+        self.assertGreater(int(cc_attachment_stats["total"] or 0), 0)
+        self.assertEqual(int(cc_attachment_stats["total"] or 0), int(cc_attachment_stats["parsed_success"] or 0))
+
+        cc_tx_count = conn.execute(
+            "SELECT COUNT(1) FROM transactions WHERE platform = 'cmb_cc'"
+        ).fetchone()[0]
+        self.assertGreater(int(cc_tx_count), 0)
+
         conn.close()
 
     def _reset_runtime_data(self) -> None:

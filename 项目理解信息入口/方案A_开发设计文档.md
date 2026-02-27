@@ -33,6 +33,7 @@
 ## 3. 端到端流程
 
 1. 用户在支付宝/微信/美团导出账单压缩包，发送到项目邮箱。
+   - 微信场景允许“下载通知邮件”形态：系统可从邮件正文提取下载链接并自动拉取 ZIP。
 2. 若压缩包有密码，用户再发送一封“密码邮件”到同一邮箱。
 3. `EmailCollector` 拉取新邮件，保存原始邮件元数据与附件文件。
 4. `PasswordIngestor` 解析密码邮件，入库加密密码记录。
@@ -68,30 +69,33 @@
 
 密码邮件格式建议：
 
-- 主题：`PWD|<platform>|<batch_id>`
+- 主题：`PWD|<platform>` 或 `PWD|<platform>|<batch_id>`
 - 正文：
   - `password=<解压密码>`
-  - 可选 `file_sha256=<附件哈希>`
   - 可选 `note=<备注>`
 
-平台枚举：`alipay` / `wechat`
+平台支持别名（会自动归一化）：
+
+1. `alipay` / `支付宝`
+2. `wechat` / `微信` / `微信支付`
+3. `cmb` / `招商` / `招商银行`
 
 示例：
 
 ```txt
-Subject: PWD|wechat|2026W09
+Subject: PWD|微信支付
 
 password=8k2F9X1p
-file_sha256=7f4f4f...a1
 ```
 
 ## 4.2 匹配策略
 
 附件与密码匹配优先级：
 
-1. `file_sha256` 精确匹配
-2. `batch_id + platform` 匹配
-3. `platform + 时间窗（默认12小时）` 最近未解压附件
+1. 仅在同平台内匹配（`alipay`、`wechat`、`cmb` 各自隔离）。
+2. 按“密码邮件时间与附件时间的绝对差值”从小到大排序。
+3. 从最近密码开始尝试，失败则尝试下一条，直到全部失败。
+4. `batch_id` 仅作为可选人工标记，不作为强依赖匹配键。
 
 解压尝试策略：
 
@@ -111,6 +115,7 @@ file_sha256=7f4f4f...a1
 模块划分：
 
 1. `collector.email_collector`：IMAP 收件、邮件归档、附件落盘
+   - 包含微信下载通知邮件链接提取与账单文件下载
 2. `collector.password_ingestor`：密码邮件解析与存储
 3. `pipeline.decryptor`：附件解压与密码匹配
 4. `pipeline.parsers.*`：平台解析器（支付宝/微信/美团/招商银行）

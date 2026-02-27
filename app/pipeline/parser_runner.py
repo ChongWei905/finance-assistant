@@ -15,6 +15,7 @@ from app.db.repositories import (
 from app.pipeline.normalizer import normalize_record
 from app.pipeline.parsers.alipay_parser import parse_alipay_statement
 from app.pipeline.parsers.cmb_parser import parse_cmb_statement
+from app.pipeline.parsers.cmb_credit_parser import parse_cmb_credit_statement
 from app.pipeline.parsers.meituan_parser import parse_meituan_statement
 from app.pipeline.parsers.wechat_parser import parse_wechat_statement
 
@@ -47,14 +48,15 @@ def parse_decrypted_attachments(conn, extract_root: Path, limit: int | None = No
         attachment_id = row["id"]
         platform = row["platform"]
         attachment_dir = extract_root / attachment_id
-        if not attachment_dir.exists():
-            mark_attachment_parsed(conn, attachment_id, success=False, error_code="EXTRACT_DIR_MISSING")
-            stats.failed_attachments += 1
-            continue
-
-        files = [p for p in attachment_dir.rglob("*") if p.is_file()]
+        files: list[Path] = []
+        if attachment_dir.exists():
+            files = [p for p in attachment_dir.rglob("*") if p.is_file()]
+        else:
+            source_file = Path(row["file_path"])
+            if int(row["encrypted"]) == 0 and source_file.exists() and source_file.is_file():
+                files = [source_file]
         if not files:
-            mark_attachment_parsed(conn, attachment_id, success=False, error_code="NO_EXTRACTED_FILES")
+            mark_attachment_parsed(conn, attachment_id, success=False, error_code="NO_PARSABLE_FILES")
             stats.failed_attachments += 1
             continue
 
@@ -107,6 +109,8 @@ def _parse_by_platform(platform: str | None, file_path: Path) -> list[dict]:
         return parse_wechat_statement(file_path)
     if platform == "cmb":
         return parse_cmb_statement(file_path)
+    if platform == "cmb_cc":
+        return parse_cmb_credit_statement(file_path)
     if platform == "meituan":
         return parse_meituan_statement(file_path)
     raise ValueError(f"unsupported platform for parser: {platform}")

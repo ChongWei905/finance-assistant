@@ -483,9 +483,9 @@ def mark_attachment_decrypt_attempt(conn: sqlite3.Connection, attachment_id: str
 
 def fetch_decrypted_attachments(conn: sqlite3.Connection, limit: int | None = None) -> list[sqlite3.Row]:
     sql = """
-      SELECT id, platform, file_path, file_name, created_at
+      SELECT id, platform, file_path, file_name, created_at, encrypted, decrypt_status
       FROM attachments
-      WHERE decrypt_status = 'success'
+      WHERE (decrypt_status = 'success' OR encrypted = 0)
         AND COALESCE(parse_status, 'pending') = 'pending'
       ORDER BY created_at ASC
     """

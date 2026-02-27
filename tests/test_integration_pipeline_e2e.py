@@ -61,7 +61,7 @@ class IntegrationPipelineE2ERealFullTests(unittest.TestCase):
             """
         ).fetchall()
         platform_map = {row["platform"]: int(row["rows_created"]) for row in platform_rows}
-        for platform in ("alipay", "wechat", "cmb"):
+        for platform in ("alipay", "wechat", "cmb", "cmb_cc"):
             self.assertIn(platform, platform_map)
             self.assertGreater(platform_map[platform], 0)
 

@@ -17,6 +17,10 @@ PLATFORM_ALIASES = {
     "cmb": "cmb",
     "招商": "cmb",
     "招商银行": "cmb",
+    "cmbcc": "cmb_cc",
+    "cmb_cc": "cmb_cc",
+    "招商信用卡": "cmb_cc",
+    "招商银行信用卡": "cmb_cc",
 }
 
 

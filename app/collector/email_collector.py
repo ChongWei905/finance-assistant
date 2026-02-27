@@ -264,6 +264,8 @@ class EmailCollector:
         attachment_path = self._write_attachment(email_id=email_id, file_name=file_name, payload=payload)
         file_sha256 = hashlib.sha256(payload).hexdigest()
         platform = _infer_platform(subject=subject, file_name=file_name)
+        encrypted = 1 if _is_archive(file_name) else 0
+        decrypt_status = "pending" if encrypted else "success"
         insert_attachment(
             self.conn,
             AttachmentRow(
@@ -273,8 +275,8 @@ class EmailCollector:
                 file_name=file_name,
                 file_path=str(attachment_path),
                 file_sha256=file_sha256,
-                encrypted=1 if _is_archive(file_name) else 0,
-                decrypt_status="pending",
+                encrypted=encrypted,
+                decrypt_status=decrypt_status,
                 batch_id=None,
                 occurred_week=None,
             ),
@@ -363,6 +365,8 @@ def _is_archive(file_name: str) -> bool:
 
 def _infer_platform(subject: str, file_name: str) -> str | None:
     text = f"{subject} {file_name}".lower()
+    if "信用卡" in text and ("招商银行" in text or "招商" in text or "cmb" in text):
+        return "cmb_cc"
     if "alipay" in text or "支付宝" in text:
         return "alipay"
     if "wechat" in text or "微信" in text:

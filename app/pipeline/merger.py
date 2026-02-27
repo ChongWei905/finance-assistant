@@ -36,7 +36,7 @@ def rebuild_canonical(conn: Any, window_minutes: int = 30) -> MergeStats:
     stats = MergeStats()
     reset_merge_outputs(conn)
 
-    cmb_rows = [r for r in rows if r.get("platform") == "cmb"]
+    cmb_rows = [r for r in rows if r.get("platform") in {"cmb", "cmb_cc"}]
     secondary_rows = [r for r in rows if r.get("platform") in {"alipay", "wechat"}]
     unmatched_secondary_ids = {r["id"] for r in secondary_rows}
 
@@ -65,7 +65,7 @@ def rebuild_canonical(conn: Any, window_minutes: int = 30) -> MergeStats:
         stats.canonical_count += 1
 
     for row in rows:
-        if row["id"] in unmatched_secondary_ids or row.get("platform") not in {"cmb", "alipay", "wechat"}:
+        if row["id"] in unmatched_secondary_ids or row.get("platform") not in {"cmb", "cmb_cc", "alipay", "wechat"}:
             insert_canonical_transaction(conn, _to_canonical(primary=row, secondary=None, confidence=0.9))
             stats.canonical_count += 1
             if row["id"] in unmatched_secondary_ids:
@@ -256,7 +256,7 @@ def _infer_secondary_platform_hint(primary: dict[str, Any]) -> str | None:
     text = f"{primary.get('merchant', '')} {primary.get('item_desc', '')}".lower()
     if "支付宝" in text or "alipay" in text:
         return "alipay"
-    if "微信" in text or "wechat" in text:
+    if "微信" in text or "wechat" in text or "财付通" in text:
         return "wechat"
     return None
 

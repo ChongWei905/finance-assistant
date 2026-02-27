@@ -156,6 +156,24 @@ def create_tables(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_canonical_key_unique ON canonical_transactions(canonical_key)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_canonical_occurred_date ON canonical_transactions(occurred_date)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_ingest_status ON attachment_ingest_state(ingest_status, updated_at)")
+    conn.execute(
+        """
+        UPDATE attachments
+        SET platform = 'cmb_cc'
+        WHERE COALESCE(platform, '') = 'cmb'
+          AND file_name LIKE '%信用卡%'
+        """
+    )
+    conn.execute(
+        """
+        UPDATE attachment_ingest_state
+        SET platform = 'cmb_cc'
+        WHERE COALESCE(platform, '') = 'cmb'
+          AND attachment_id IN (
+            SELECT id FROM attachments WHERE platform = 'cmb_cc'
+          )
+        """
+    )
     conn.commit()
 
 

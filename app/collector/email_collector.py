@@ -63,6 +63,7 @@ class EmailCollector:
         stats = CollectStats()
         with imaplib.IMAP4_SSL(self.settings.imap_host, self.settings.imap_port) as client:
             client.login(self.settings.imap_user, self.settings.imap_pass)
+            self._send_imap_id_if_supported(client)
             status, _ = client.select(self.settings.imap_folder)
             if status != "OK":
                 raise RuntimeError(f"Unable to select IMAP folder: {self.settings.imap_folder}")
@@ -143,6 +144,23 @@ class EmailCollector:
         missing = [key for key, value in required.items() if not value]
         if missing:
             raise ValueError(f"Missing IMAP settings: {', '.join(missing)}")
+
+    def _send_imap_id_if_supported(self, client: imaplib.IMAP4_SSL) -> None:
+        """Send IMAP ID command for providers like 163 that require it before SELECT."""
+        try:
+            tag_raw = client._new_tag()
+            tag = tag_raw.decode("ascii") if isinstance(tag_raw, bytes) else str(tag_raw)
+            command = (
+                f'{tag} ID ("name" "bill-assistant" "version" "1.0" '
+                '"vendor" "local" "contact" "na")\r\n'
+            )
+            client.send(command.encode("ascii"))
+            while True:
+                response = client.readline()
+                if response.startswith(tag.encode("ascii") + b" "):
+                    break
+        except Exception:  # noqa: BLE001
+            logger.debug("IMAP ID command not supported or ignored by server")
 
     def _extract_raw_email(self, msg_data: list[tuple[bytes, bytes] | bytes]) -> bytes | None:
         for item in msg_data:

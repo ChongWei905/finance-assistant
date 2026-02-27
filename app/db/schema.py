@@ -121,6 +121,19 @@ CREATE TABLE IF NOT EXISTS source_transactions_cmb_cc (
   FOREIGN KEY(source_attachment_id) REFERENCES attachments(id)
 );
 
+CREATE TABLE IF NOT EXISTS source_refund_offsets (
+  id TEXT PRIMARY KEY,
+  source_table TEXT NOT NULL,
+  refund_transaction_id TEXT NOT NULL,
+  payment_transaction_id TEXT NOT NULL,
+  abs_amount NUMERIC NOT NULL,
+  refund_occurred_at DATETIME,
+  payment_occurred_at DATETIME,
+  confidence NUMERIC,
+  match_basis TEXT,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS transaction_links (
   id TEXT PRIMARY KEY,
   primary_transaction_id TEXT NOT NULL,
@@ -193,6 +206,7 @@ CREATE INDEX IF NOT EXISTS idx_source_alipay_attachment ON source_transactions_a
 CREATE INDEX IF NOT EXISTS idx_source_wechat_attachment ON source_transactions_wechat(source_attachment_id);
 CREATE INDEX IF NOT EXISTS idx_source_cmb_attachment ON source_transactions_cmb(source_attachment_id);
 CREATE INDEX IF NOT EXISTS idx_source_cmb_cc_attachment ON source_transactions_cmb_cc(source_attachment_id);
+CREATE INDEX IF NOT EXISTS idx_source_refund_table ON source_refund_offsets(source_table, created_at);
 """
 
 

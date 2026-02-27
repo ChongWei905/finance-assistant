@@ -18,6 +18,8 @@ from app.pipeline.parsers.cmb_parser import parse_cmb_statement
 from app.pipeline.parsers.cmb_credit_parser import parse_cmb_credit_statement
 from app.pipeline.parsers.meituan_parser import parse_meituan_statement
 from app.pipeline.parsers.wechat_parser import parse_wechat_statement
+from app.pipeline.refund_offset import reconcile_source_refunds
+from app.settings import settings
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +32,8 @@ class ParseStats:
     inserted_records: int = 0
     skipped_duplicates: int = 0
     filtered_records: int = 0
+    refund_offset_pairs: int = 0
+    refund_offset_rows_deleted: int = 0
 
     def as_dict(self) -> dict[str, int]:
         return {
@@ -39,6 +43,8 @@ class ParseStats:
             "inserted_records": self.inserted_records,
             "skipped_duplicates": self.skipped_duplicates,
             "filtered_records": self.filtered_records,
+            "refund_offset_pairs": self.refund_offset_pairs,
+            "refund_offset_rows_deleted": self.refund_offset_rows_deleted,
         }
 
 
@@ -100,6 +106,15 @@ def parse_decrypted_attachments(conn, extract_root: Path, limit: int | None = No
         else:
             mark_attachment_parsed(conn, attachment_id, success=True)
 
+    offset_stats = reconcile_source_refunds(
+        conn=conn,
+        max_days=settings.refund_offset_max_days,
+        min_score=settings.refund_offset_min_score,
+        unique_min_score=settings.refund_offset_unique_min_score,
+        refund_keywords=settings.refund_offset_keywords,
+    )
+    stats.refund_offset_pairs = offset_stats.pair_count
+    stats.refund_offset_rows_deleted = offset_stats.deleted_rows
     conn.commit()
     return stats
 

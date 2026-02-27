@@ -34,6 +34,24 @@ def _env_optional_int(key: str, default: int | None) -> int | None:
     return parsed
 
 
+def _env_float(key: str, default: float) -> float:
+    value = os.getenv(key)
+    if value is None:
+        return default
+    try:
+        return float(value)
+    except ValueError:
+        return default
+
+
+def _env_csv(key: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    value = os.getenv(key)
+    if value is None:
+        return default
+    parts = tuple(x.strip() for x in value.split(",") if x.strip())
+    return parts if parts else default
+
+
 @dataclass(frozen=True)
 class Settings:
     app_tz: str = os.getenv("APP_TZ", "Asia/Shanghai")
@@ -64,6 +82,13 @@ class Settings:
     attachment_retention_days: int = _env_int("ATTACHMENT_RETENTION_DAYS", 90)
     mail_poll_interval_seconds: int = _env_int("MAIL_POLL_INTERVAL_SECONDS", 30)
     mail_max_messages_per_poll: int | None = _env_optional_int("MAIL_MAX_MESSAGES_PER_POLL", 200)
+    refund_offset_max_days: int = _env_int("REFUND_OFFSET_MAX_DAYS", 180)
+    refund_offset_min_score: float = _env_float("REFUND_OFFSET_MIN_SCORE", 0.55)
+    refund_offset_unique_min_score: float = _env_float("REFUND_OFFSET_UNIQUE_MIN_SCORE", 0.35)
+    refund_offset_keywords: tuple[str, ...] = _env_csv(
+        "REFUND_OFFSET_KEYWORDS",
+        ("退款", "退回", "冲正", "撤销", "退货", "返还", "退费"),
+    )
 
 
 settings = Settings()

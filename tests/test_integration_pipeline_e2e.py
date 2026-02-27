@@ -4,6 +4,7 @@ import csv
 import json
 import os
 import shutil
+import time
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,6 +20,73 @@ from app.settings import settings
 
 
 class IntegrationPipelineE2ERealFullTests(unittest.TestCase):
+    def test_real_source_ingest_and_export_source_csv(self) -> None:
+        if os.getenv("RUN_REAL_INTEGRATION") != "1":
+            self.skipTest("Set RUN_REAL_INTEGRATION=1 to run real mailbox end-to-end integration")
+
+        # Explicit runtime reset: clear local DB + runtime data dirs before source-ingest run.
+        self._reset_runtime_data()
+
+        conn = get_connection(settings.db_path)
+        create_tables(conn)
+
+        collector = EmailCollector(settings=settings, conn=conn)
+        collect_stats = self._collect_with_retries(
+            collector=collector,
+            search_criteria="ALL",
+            max_messages=200,
+            attempts=4,
+        )
+        decrypt_stats = decrypt_pending_attachments(
+            conn=conn,
+            extract_root=settings.extract_dir,
+            master_key=settings.crypto_master_key,
+        )
+        parse_stats = parse_decrypted_attachments(conn=conn, extract_root=settings.extract_dir)
+        marked = mark_parsed_attachments_ingested(conn)
+        conn.commit()
+
+        summary = {
+            "collect": collect_stats.as_dict(),
+            "decrypt": decrypt_stats.as_dict(),
+            "parse": parse_stats.as_dict(),
+            "ingest": {"attachments_marked": marked},
+        }
+        self._export_source_reports(conn=conn, summary=summary)
+
+        email_count = conn.execute("SELECT COUNT(1) FROM emails").fetchone()[0]
+        attachment_count = conn.execute("SELECT COUNT(1) FROM attachments").fetchone()[0]
+        self.assertGreater(int(email_count), 0)
+        self.assertGreater(int(attachment_count), 0)
+        for table in (
+            "source_transactions_alipay",
+            "source_transactions_wechat",
+            "source_transactions_cmb",
+            "source_transactions_cmb_cc",
+        ):
+            count = conn.execute(f"SELECT COUNT(1) FROM {table}").fetchone()[0]
+            self.assertGreater(int(count), 0, msg=f"source table should contain rows: {table}")
+
+        # CMB (non-credit) source-level filters must be effective.
+        cmb_blocked = conn.execute(
+            """
+            SELECT COUNT(1)
+            FROM source_transactions_cmb
+            WHERE merchant LIKE '%朝朝宝%' OR item_desc LIKE '%朝朝宝%'
+               OR merchant LIKE '%零存整取%' OR item_desc LIKE '%零存整取%'
+               OR merchant LIKE '%信用卡还%' OR item_desc LIKE '%信用卡还%'
+               OR merchant LIKE '%掌上生活还款%' OR item_desc LIKE '%掌上生活还款%'
+            """
+        ).fetchone()[0]
+        self.assertEqual(int(cmb_blocked), 0)
+
+        # Refund offset audit should match parse stats.
+        offset_count = conn.execute("SELECT COUNT(1) FROM source_refund_offsets").fetchone()[0]
+        self.assertEqual(int(offset_count), int(parse_stats.refund_offset_pairs))
+        self.assertEqual(int(parse_stats.refund_offset_rows_deleted), int(parse_stats.refund_offset_pairs) * 2)
+
+        conn.close()
+
     def test_real_full_pipeline_and_export_csv(self) -> None:
         if os.getenv("RUN_REAL_INTEGRATION") != "1":
             self.skipTest("Set RUN_REAL_INTEGRATION=1 to run real mailbox end-to-end integration")
@@ -94,6 +162,25 @@ class IntegrationPipelineE2ERealFullTests(unittest.TestCase):
             if path.exists():
                 shutil.rmtree(path)
             path.mkdir(parents=True, exist_ok=True)
+
+    def _collect_with_retries(
+        self,
+        collector: EmailCollector,
+        search_criteria: str,
+        max_messages: int,
+        attempts: int = 3,
+    ):
+        last_error: Exception | None = None
+        for attempt in range(1, attempts + 1):
+            try:
+                return collector.collect(search_criteria=search_criteria, max_messages=max_messages)
+            except Exception as exc:  # noqa: BLE001
+                last_error = exc
+                if attempt >= attempts:
+                    break
+                time.sleep(1.2 * attempt)
+        assert last_error is not None
+        raise last_error
 
     def _export_reports(self, conn, summary: dict) -> None:
         ts = datetime.now(tz=UTC).strftime("%Y%m%d_%H%M%S")
@@ -232,6 +319,103 @@ class IntegrationPipelineE2ERealFullTests(unittest.TestCase):
             ORDER BY platform ASC, updated_at ASC
             """,
             ["attachment_id", "platform", "decrypt_status", "ingest_status", "rows_created", "rows_updated", "error_code"],
+        )
+
+    def _export_source_reports(self, conn, summary: dict) -> None:
+        ts = datetime.now(tz=UTC).strftime("%Y%m%d_%H%M%S")
+        report_dir = settings.report_dir
+        report_dir.mkdir(parents=True, exist_ok=True)
+
+        (report_dir / f"real_source_pipeline_summary_{ts}.json").write_text(
+            json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        (report_dir / "integration_source_pipeline_summary.json").write_text(
+            json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+
+        source_exports = [
+            (
+                "source_transactions_alipay",
+                "integration_source_transactions_alipay.csv",
+                f"real_source_transactions_alipay_{ts}.csv",
+            ),
+            (
+                "source_transactions_wechat",
+                "integration_source_transactions_wechat.csv",
+                f"real_source_transactions_wechat_{ts}.csv",
+            ),
+            (
+                "source_transactions_cmb",
+                "integration_source_transactions_cmb.csv",
+                f"real_source_transactions_cmb_{ts}.csv",
+            ),
+            (
+                "source_transactions_cmb_cc",
+                "integration_source_transactions_cmb_cc.csv",
+                f"real_source_transactions_cmb_cc_{ts}.csv",
+            ),
+        ]
+        for table_name, fixed_name, ts_name in source_exports:
+            sql = f"""
+                SELECT id, source_attachment_id, external_id, occurred_at, amount, merchant, item_desc, category, raw_payload
+                FROM {table_name}
+                ORDER BY occurred_at ASC, created_at ASC
+            """
+            columns = [
+                "id",
+                "source_attachment_id",
+                "external_id",
+                "occurred_at",
+                "amount",
+                "merchant",
+                "item_desc",
+                "category",
+                "raw_payload",
+            ]
+            self._export_query_csv(conn, report_dir / fixed_name, sql, columns)
+            self._export_query_csv(conn, report_dir / ts_name, sql, columns)
+
+        self._export_query_csv(
+            conn,
+            report_dir / "integration_source_refund_offsets.csv",
+            """
+            SELECT source_table, refund_transaction_id, payment_transaction_id, abs_amount,
+                   refund_occurred_at, payment_occurred_at, confidence, match_basis, created_at
+            FROM source_refund_offsets
+            ORDER BY source_table ASC, created_at ASC
+            """,
+            [
+                "source_table",
+                "refund_transaction_id",
+                "payment_transaction_id",
+                "abs_amount",
+                "refund_occurred_at",
+                "payment_occurred_at",
+                "confidence",
+                "match_basis",
+                "created_at",
+            ],
+        )
+        self._export_query_csv(
+            conn,
+            report_dir / f"real_source_refund_offsets_{ts}.csv",
+            """
+            SELECT source_table, refund_transaction_id, payment_transaction_id, abs_amount,
+                   refund_occurred_at, payment_occurred_at, confidence, match_basis, created_at
+            FROM source_refund_offsets
+            ORDER BY source_table ASC, created_at ASC
+            """,
+            [
+                "source_table",
+                "refund_transaction_id",
+                "payment_transaction_id",
+                "abs_amount",
+                "refund_occurred_at",
+                "payment_occurred_at",
+                "confidence",
+                "match_basis",
+                "created_at",
+            ],
         )
 
     def _export_legacy_canonical_review(self, conn, out_path: Path) -> None:

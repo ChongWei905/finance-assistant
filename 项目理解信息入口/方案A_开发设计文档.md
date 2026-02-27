@@ -12,7 +12,8 @@
 4. 类目策略：规则优先 + LLM 兜底
 5. 新增约束：支付宝/微信导出压缩包解压密码每次可能不同，需加入“密码录入与自动匹配”机制
 6. 新增业务约束：招商银行账单作为更高覆盖率的主账本来源；支付宝/微信作为部分覆盖但备注更丰富的补充来源
-7. 未来待办：Android RPA 专机（方案 B）暂不纳入本阶段
+7. 运行模式：采用“准实时异步处理”而非严格实时推送（当前邮箱侧无 IMAP IDLE）
+8. 未来待办：Android RPA 专机（方案 B）暂不纳入本阶段
 
 ## 2. 目标与非目标
 
@@ -22,6 +23,7 @@
 2. 对“每次不同解压密码”提供低打扰流程，保证可持续运行。
 3. 解析链路可追踪、可重试、可审计。
 4. 在招商银行 / 支付宝 / 微信存在重复交易时，输出“合并后的分析视图”，避免重复统计。
+5. 系统重启后支持从上次游标继续增量处理，不重复遍历全部历史邮件。
 
 ## 2.2 非目标
 
@@ -29,20 +31,22 @@
 2. 不实现 RPA 自动导出（后续方案 B）。
 3. 不做多机分布式部署（先本机单实例）。
 4. 本阶段不追求低置信度自动归并的完全准确，优先保证“可回溯 + 可重跑 + 不重复统计主报表”。
+5. 不追求毫秒级实时收件，目标是秒级到分钟级准实时。
 
 ## 3. 端到端流程
 
 1. 用户在支付宝/微信/美团导出账单压缩包，发送到项目邮箱。
    - 微信场景允许“下载通知邮件”形态：系统可从邮件正文提取下载链接并自动拉取 ZIP。
-2. 若压缩包有密码，用户再发送一封“密码邮件”到同一邮箱。
-3. `EmailCollector` 拉取新邮件，保存原始邮件元数据与附件文件。
-4. `PasswordIngestor` 解析密码邮件，入库加密密码记录。
-5. `Decryptor` 自动匹配附件与密码并解压；失败则进入重试队列。
-6. `Parser` 按平台解析账单，输出标准交易记录。
-7. `Deduper` 执行去重入库。
-8. `Merger` 执行跨来源重复识别与主从归并。
-9. `Classifier` 先规则分类，低置信度再调用 LLM。
-10. 每周任务生成周报并通过邮件发送。
+2. `MailWorker` 常驻轮询 IMAP（准实时），仅拉取游标之后的新邮件。
+3. 若压缩包有密码，用户再发送一封“密码邮件”到同一邮箱。
+4. `EmailCollector` 保存邮件元数据与附件，并更新邮件游标。
+5. `PasswordIngestor` 解析密码邮件，入库加密密码记录。
+6. `Decryptor` 自动匹配附件与密码并解压；失败则进入重试队列。
+7. `Parser` 按平台解析账单，输出标准交易记录。
+8. `Deduper` 执行去重入库。
+9. `Merger` 执行跨来源重复识别与主从归并。
+10. `Classifier` 先规则分类，低置信度再调用 LLM。
+11. 每周任务生成周报并通过邮件发送。
 
 ## 3.1 多来源主从合并规则（新增）
 
@@ -126,7 +130,9 @@ password=8k2F9X1p
 9. `report.weekly_report`：周报聚合与 HTML 渲染
 10. `notifier.email_sender`：SMTP 发报
 11. `scheduler.jobs`：定时任务编排
-12. `ops.reprocess`：失败任务重跑与运维命令
+12. `runtime.mail_worker`：准实时收件轮询与任务分发
+13. `runtime.cursor_store`：邮件游标持久化管理
+14. `ops.reprocess`：失败任务重跑与运维命令
 
 ## 6. 项目结构建议
 
@@ -181,6 +187,19 @@ personal_assistant/
 - `batch_id` TEXT NULL
 - `occurred_week` TEXT NULL
 - `created_at` DATETIME
+
+状态语义约定（运行时）：
+
+1. `pending`：待解压或待匹配密码。
+2. `success`：已成功解压并落到 `data/extracted`。
+3. `failed`：本轮尝试失败，等待重试策略。
+4. `manual_required`：达到重试上限，转人工处理。
+
+建议后续补充字段：
+
+1. `decrypt_attempts` INTEGER（默认 0）
+2. `last_decrypt_at` DATETIME
+3. `last_error_code` TEXT
 
 ## 7.3 `password_entries`
 
@@ -268,6 +287,18 @@ personal_assistant/
 - `status` TEXT
 - `summary` TEXT
 
+## 7.8 `sync_state`（新增）
+
+- `key` TEXT PK
+- `value` TEXT
+- `updated_at` DATETIME
+
+建议键：
+
+1. `imap_last_uid`：已处理到的最新 UID（增量收件游标）
+2. `imap_last_internaldate`：补充时间游标（可选）
+3. `mail_worker_last_heartbeat`：Worker 心跳时间
+
 ## 8. 调度设计
 
 1. 每日 10:00：`collect_emails_light`（防漏件，低成本）
@@ -277,7 +308,35 @@ personal_assistant/
 
 时区统一为本机时区，配置项 `APP_TZ=Asia/Shanghai`（可改）。
 
-## 8.1 主从匹配策略（新增）
+## 8.1 准实时异步运行设计（新增）
+
+### 基本原则
+
+1. 收件处理由独立 `MailWorker` 执行，避免阻塞项目其他进程。
+2. Worker 使用短周期轮询（建议 `15-60 秒`），实现准实时。
+3. 每轮仅处理游标之后的新邮件，不做全量重复扫描。
+
+### 任务流（异步）
+
+1. `poll_new_mail`：读取 IMAP 新邮件 UID，写入本地队列。
+2. `process_mail`：识别邮件类型（账单附件 / 密码 / 其他）。
+3. `resolve_password`：密码邮件入库后，触发“待密码附件”重试任务。
+4. `decrypt_attachment`：解压任务独立执行并更新状态。
+5. `parse_attachment`：仅对解压成功附件解析入库。
+
+### 重启恢复
+
+1. 进程启动时先读取 `sync_state.imap_last_uid`。
+2. 从该 UID 后续增量拉取邮件。
+3. 未完成附件任务按状态自动恢复重试。
+
+### 并发控制
+
+1. 单邮箱采集推荐 `单实例 worker` 防止游标竞争。
+2. 解压与解析可使用有限并发（建议 2-4 workers）。
+3. 若任务队列堆积，收件轮询仍继续，防止丢邮件。
+
+## 8.2 主从匹配策略（新增）
 
 第一阶段只做高置信度规则，避免误合并：
 
@@ -293,7 +352,7 @@ personal_assistant/
 2. 中低置信度：先不自动合并，仅记录候选结果
 3. 无匹配：保留独立交易
 
-## 8.2 字段合并策略（新增）
+## 8.3 字段合并策略（新增）
 
 1. 金额：优先 `cmb`
 2. 日期时间：优先 `cmb` 记账时间，补充来源保留原始发生时间
@@ -374,6 +433,7 @@ IMAP_PORT=993
 IMAP_USER=your_project_mail@example.com
 IMAP_PASS=your_imap_auth_code
 IMAP_FOLDER=INBOX
+MAIL_POLL_INTERVAL_SECONDS=30
 
 SMTP_HOST=smtp.example.com
 SMTP_PORT=465
@@ -434,6 +494,7 @@ python -m app.main run-scheduler
 2. 支付宝/微信 parser 接入
 3. 招商银行 parser 接入（至少完成原始入库）
 4. 去重入库
+5. 邮件游标持久化（`imap_last_uid`）与增量拉取
 
 ## M3（3-4天）
 
@@ -446,7 +507,8 @@ python -m app.main run-scheduler
 
 1. 重试/回填工具
 2. 告警与清理任务
-3. 集成测试与文档补全
+3. 常驻异步 `MailWorker` 与任务队列集成
+4. 集成测试与文档补全
 
 ## 14. 验收标准
 
@@ -456,6 +518,8 @@ python -m app.main run-scheduler
 4. 招商银行与支付宝 / 微信重复交易不会在主报表中被重复统计。
 5. 周报可按时发送且包含环比、类目、异常、质量信息。
 6. 出错可追踪到邮件与附件级别，并可手工触发重跑。
+7. 系统重启后仅处理游标之后的新邮件，不重复全量历史扫描。
+8. 收件轮询与解压解析任务异步执行，不阻塞主业务进程。
 
 ## 15. 待办（方案 B 预留）
 
